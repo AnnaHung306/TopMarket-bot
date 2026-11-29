@@ -1,5 +1,5 @@
 import { loadEnvFile } from 'node:process';
-import { Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder, PermissionFlagsBits } from 'discord.js';
+import { Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder } from 'discord.js';
 import { database, postgresSql } from './worker/history/store.js';
 import pg from 'pg';
 import { formatReport } from './discord-report.mjs';
@@ -9,7 +9,6 @@ import { createDailyModule } from './daily/index.mjs';
 import { createToolboxHandler, toolboxCommands } from './toolbox.mjs';
 import { createProductionWalletV2 } from './wallet-v2/runtime.mjs';
 import { createMiningTestModule } from './mining/module.mjs';
-import { createWheelNotifier } from './mining/wheel-notifier.mjs';
 
 const startup = stage => console.info('bot_startup', JSON.stringify({ stage, at: new Date().toISOString() }));
 startup('entry');
@@ -32,7 +31,6 @@ const intents = [GatewayIntentBits.Guilds];
 if (process.env.DAILY_ENABLED === 'true' && process.env.DAILY_PUBLIC_ACTIVITY_ENABLED === 'true' && process.env.DAILY_VERIFIED_ROLE_ID) intents.push(GatewayIntentBits.GuildMembers);
 const client = new Client({ intents });
 const miningTest=createMiningTestModule({env:process.env,SlashCommandBuilder});
-const wheelNotifier=createWheelNotifier({client,env:process.env,permissionFlags:PermissionFlagsBits});
 let daily;
 if (process.env.DAILY_ENABLED === 'true') {
   try {
@@ -46,7 +44,6 @@ if (process.env.DAILY_ENABLED === 'true') {
 const queryWallet = createWalletQuery((address, afterBlock) => walletCachePage(database(), address, afterBlock));
 client.once('clientReady', async () => {
   startup('gateway-ready');
-  wheelNotifier?.start();
   try {
     const rest = new REST().setToken(process.env.DISCORD_TOKEN);
     const app = process.env.DISCORD_CLIENT_ID;

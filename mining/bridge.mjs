@@ -14,15 +14,6 @@ export function createMiningBridge({origin,token,fetchFn=fetch}){
     return body;
   }
   return {
-    async claimWheelAnnouncement(){
-      const data=await request('/internal/discord/wheel-announcements/claim',{method:'POST'});
-      if(!Object.hasOwn(data,'announcement'))throw Error('MINING_BRIDGE_RESPONSE_INVALID');
-      return data.announcement;
-    },
-    async finishWheelAnnouncement({roundId,claimId,messageId}){
-      const data=await request('/internal/discord/wheel-announcements/result',{method:'POST',body:JSON.stringify({roundId,claimId,messageId})});
-      if(data.recorded!==true)throw Error('MINING_BRIDGE_RESPONSE_INVALID');
-    },
     async player(discordId){
       if(typeof discordId!=='string'||!snowflake.test(discordId))throw Error('MINING_DISCORD_ID_INVALID');
       const data=await request(`/internal/discord/players/${discordId}`);
