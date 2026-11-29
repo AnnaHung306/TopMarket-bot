@@ -8,6 +8,7 @@ import { createWalletQuery } from './discord-wallet-query.mjs';
 import { createDailyModule } from './daily/index.mjs';
 import { createToolboxHandler, toolboxCommands } from './toolbox.mjs';
 import { createProductionWalletV2 } from './wallet-v2/runtime.mjs';
+import { createMiningTestModule } from './mining/module.mjs';
 
 const startup = stage => console.info('bot_startup', JSON.stringify({ stage, at: new Date().toISOString() }));
 startup('entry');
@@ -29,6 +30,7 @@ const command = walletV2?.command || new SlashCommandBuilder().setName('wallet')
 const intents = [GatewayIntentBits.Guilds];
 if (process.env.DAILY_ENABLED === 'true' && process.env.DAILY_PUBLIC_ACTIVITY_ENABLED === 'true' && process.env.DAILY_VERIFIED_ROLE_ID) intents.push(GatewayIntentBits.GuildMembers);
 const client = new Client({ intents });
+const miningTest=createMiningTestModule({env:process.env,SlashCommandBuilder});
 let daily;
 if (process.env.DAILY_ENABLED === 'true') {
   try {
@@ -49,6 +51,7 @@ client.once('clientReady', async () => {
     await rest.post(route, { body: command.toJSON() });
     startup('wallet-command-registered');
     for (const body of toolboxCommands) await rest.post(route, { body });
+    if(miningTest) await rest.post(Routes.applicationGuildCommands(app,miningTest.guildId),{body:miningTest.commandData});
     if (walletV2) {
       try { console.info('wallet_v2_startup_recovery', JSON.stringify(await walletV2.recoverInterruptedReports(client))); }
       catch (error) { console.error('WALLET_V2_STARTUP_RECOVERY_FAILED', error.code || error.name); }
@@ -74,5 +77,6 @@ toolboxSql.transaction = queries => getToolboxDatabase().transaction(queries);
 const toolboxHandler = createToolboxHandler({ sql: toolboxSql });
 client.on('interactionCreate', interaction => void toolboxHandler(interaction).catch(error => console.error('TOOLBOX_INTERACTION_FAILED', error)));
 if (daily) client.on('interactionCreate', interaction => void daily.handle(interaction).catch(error => console.error('DAILY_INTERACTION_FAILED', error)));
+if (miningTest) client.on('interactionCreate',interaction=>void miningTest.handle(interaction).catch(error=>console.error('MINING_TEST_FAILED',error.code||error.name)));
 startup('gateway-login');
 await client.login(process.env.DISCORD_TOKEN);
