@@ -24,7 +24,17 @@ const FUNDS = /(?:funds|assets|crypto|資產|资产|損失|损失|款項|款项)
 const WARNING = /(?:不要|請勿|请勿|切勿|別|别|千萬不要|千万不要|勿|do\s+not|don't|never).{0,16}(?:加|提供|輸入|输入|傳|发送|點|点|連接|连接|download|install|share|send|enter|click|connect)/iu;
 const BLOCKED_INVITE = /(?<![@\w.-])(?:https?:\/\/)?(?:discordapp\.com\/invite|discord\.gg)\/complaint\/?(?=$|[?#\s,.;!<>()[\]*_~`|])/iu;
 const BLOCKED_REASON = '攔截指定的不安全邀請連結';
-const isBlockedInvite = content => BLOCKED_INVITE.test(content);
+// Restrict reconstruction to this exact known invite, not arbitrary links.
+const OBFUSCATED_INVITE = /(?<![@\w.-])(?:discordapp\.com\/invite|discord\.gg)\/complaint(?=$|[?#,.;!<>()[\]_~`|])/iu;
+function isBlockedInvite(content) {
+  if (BLOCKED_INVITE.test(content)) return true;
+  const reconstructed = content
+    .replace(/^\s*>\s?/gmu, '')
+    .replace(/[。｡]/gu, '.')
+    .replace(/\\/gu, '/')
+    .replace(/[\s*<]/gu, '');
+  return OBFUSCATED_INVITE.test(reconstructed);
+}
 
 function eligibleMessage(message, inScope) {
   return inScope(message) && !message.author?.bot &&

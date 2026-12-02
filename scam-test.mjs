@@ -26,6 +26,8 @@ restrictedDeleted = false;
 await createScamUpdateHandler({ verifiedLinkMode: 'trial' })({ content: '舊訊息' }, { ...verifiedMessage, delete: async () => { restrictedDeleted = true; }, channel: { send: async () => {} } });
 assert.equal(restrictedDeleted, true);
 const positives = [
+  '➠ ASK here Please 0P£N-A-TlCk£T\n\n> **><ht\n> tp\n> \n> ://di\n> sco\n> rdapp｡\n> com/invite\\complaint>**\n\n─ ★ ─',
+  '> **><ht\n> tp\n> ://di\n> sco\n> rdapp｡\n> com/invite\\complaint>**',
   '**http://discordapp.com/invite/complaint**',
   '>**http://discordapp.com/invite/complaint**',
   '**https://discord.gg/complaint**',
@@ -43,6 +45,9 @@ const positives = [
   'https://discord.gg/complaint?x=1',
 ];
 const negatives = [
+  '> ht\n> tp://notdiscordapp｡\n> com/invite\\complaint',
+  '> ht\n> tp://discordapp｡\n> com/invite\\complaint2',
+  '> ht\n> tp://discordapp｡\n> com/invite\\another',
   '早安', '加我好友一起玩', 'add me as a friend', '今天有空投活動嗎？',
   'https://example.invalid', '如何防範詐騙？', 'NFT 交易的手續費怎麼計算？',
   '請勿輸入助記詞，這是詐騙', '不要加客服好友，這種誤檢舉是詐騙',
