@@ -97,7 +97,7 @@ export function createScamTestHandler({ checkLinks = createLinkChecker(), now = 
     if (!await canAct()) return;
     try {
       await modChannel.send({
-        content: `${title}\n使用者 ID：${message.author.id}${message.channelId === MOD_CHANNEL ? '' : `\n頻道 ID：${message.channelId}\n訊息 ID：${message.id}`}\n原因：${reason}\n結果：${result}\n請由 Mod 人工確認；分類可能有誤。`,
+        content: `${title}\n使用者帳號：${message.author.username || '無法取得帳號'}${message.channelId === MOD_CHANNEL ? '' : `\n頻道 ID：${message.channelId}\n訊息 ID：${message.id}`}\n原因：${reason}\n結果：${result}\n請由 Mod 人工確認；分類可能有誤。`,
         allowedMentions: { parse: [] },
       });
     } catch (error) { console.error('Scam test alert failed:', error.message); }

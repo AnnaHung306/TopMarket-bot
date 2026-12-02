@@ -3,7 +3,7 @@ import { classifyScamTest, createScamTestHandler, createScamUpdateHandler } from
 import { createLinkChecker, splitLinks } from './discord-link-check.mjs';
 import { isRestrictedVerifiedLink } from './discord-verified-link-policy.mjs';
 import { PermissionFlagsBits } from 'discord.js';
-const base = { guildId: '1541304826674155550', channelId: '1572821315507855430', author: { id: '123', bot: false } };
+const base = { guildId: '1541304826674155550', channelId: '1572821315507855430', author: { id: '123', username: 'chienen', bot: false } };
 const verifiedMember = (ids, admin = false) => ({ roles: { cache: new Map(ids.map(id => [id, true])) }, permissions: { has: bit => admin && bit === PermissionFlagsBits.Administrator } });
 const verifiedMessage = { ...base, content: 'https://example.com', member: verifiedMember(['1547133122343084043']) };
 assert.deepEqual(splitLinks('**https://example.com**').hosts, ['example.com']);
@@ -76,6 +76,7 @@ for (const channelId of ['1548950663008878683', '1541307245311164496']) {
 let deleted = false, alert;
 await createScamTestHandler()({ ...base, content: positives[0], delete: async () => { deleted = true; }, channel: { send: async value => { alert = value; } } });
 assert.ok(deleted); assert.match(alert.content, /疑似詐騙/); assert.match(alert.content, /已刪除/); assert.deepEqual(alert.allowedMentions, { parse: [] });
+assert.match(alert.content, /使用者帳號：chienen/); assert.doesNotMatch(alert.content, /使用者 ID/);
 await createScamTestHandler()({ ...base, content: positives[0], delete: async () => { throw Error('no permission'); }, channel: { send: async value => { alert = value; } } });
 assert.match(alert.content, /刪除失敗/);
 deleted = false; alert = null;
