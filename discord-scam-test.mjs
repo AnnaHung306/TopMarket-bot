@@ -26,14 +26,21 @@ const BLOCKED_INVITE = /(?<![@\w.-])(?:https?:\/\/)?(?:discordapp\.com\/invite|d
 const BLOCKED_REASON = '攔截指定的不安全邀請連結';
 // Restrict reconstruction to this exact known invite, not arbitrary links.
 const OBFUSCATED_INVITE = /(?<![@\w.-])(?:discordapp\.com\/invite|discord\.gg)\/complaint(?=$|[?#,.;!<>()[\]_~`|])/iu;
+// Discord invite codes are case-sensitive; do not match a different code.
+const EXACT_TICKET_INVITE = /(?<![@\w.-])discordapp\.com\/invite\/([a-z0-9]+)(?=$|[?#,.;!<>()[\]_~`|])/giu;
+const DIRECT_TICKET_INVITE = /(?<![@\w.-])discordapp\.com\/invite\/([a-z0-9]+)(?=$|[?#\s,.;!<>()[\]*_~`|])/giu;
 function isBlockedInvite(content) {
   if (BLOCKED_INVITE.test(content)) return true;
+  if ([...content.matchAll(DIRECT_TICKET_INVITE)].some(match => match[1] === 'PgHaDtW2ma')) return true;
   const reconstructed = content
     .replace(/^\s*>\s?/gmu, '')
     .replace(/[。｡]/gu, '.')
     .replace(/\\/gu, '/')
     .replace(/[\s*<]/gu, '');
-  return OBFUSCATED_INVITE.test(reconstructed);
+  if (OBFUSCATED_INVITE.test(reconstructed)) return true;
+  const ticket = reconstructed.replace(/\/{2,}/gu, '/')
+    .replace(/https?:\/@(?=discordapp\.com\/invite\/PgHaDtW2ma(?:$|[?#,.;!<>()[\]_~`|]))/giu, 'https:/');
+  return [...ticket.matchAll(EXACT_TICKET_INVITE)].some(match => match[1] === 'PgHaDtW2ma');
 }
 
 function eligibleMessage(message, inScope) {

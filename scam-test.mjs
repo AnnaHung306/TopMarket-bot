@@ -26,6 +26,9 @@ restrictedDeleted = false;
 await createScamUpdateHandler({ verifiedLinkMode: 'trial' })({ content: '舊訊息' }, { ...verifiedMessage, delete: async () => { restrictedDeleted = true; }, channel: { send: async () => {} } });
 assert.equal(restrictedDeleted, true);
 const positives = [
+  '# REACH OUT HERE\n\n> >**<ht\n> tp\n> \n> :////\\\\\\@dis\n> cord\n> app\n> .com/\n> invite\\\n> PgHaDtW2ma>>**\n\n─  ─',
+  'https://discordapp.com/invite/PgHaDtW2ma',
+  'https://discordapp.com/invite/PgHaDtW2ma 請注意',
   '➠ ASK here Please 0P£N-A-TlCk£T\n\n> **><ht\n> tp\n> \n> ://di\n> sco\n> rdapp｡\n> com/invite\\complaint>**\n\n─ ★ ─',
   '> **><ht\n> tp\n> ://di\n> sco\n> rdapp｡\n> com/invite\\complaint>**',
   '**http://discordapp.com/invite/complaint**',
@@ -45,6 +48,10 @@ const positives = [
   'https://discord.gg/complaint?x=1',
 ];
 const negatives = [
+  'https://discordapp.com/invite/pghadtw2ma',
+  'https://discordapp.com/invite/PgHaDtW2ma2',
+  'https://notdiscordapp.com/invite/PgHaDtW2ma',
+  'https://example.com/@discordapp.com/invite/PgHaDtW2ma',
   '> ht\n> tp://notdiscordapp｡\n> com/invite\\complaint',
   '> ht\n> tp://discordapp｡\n> com/invite\\complaint2',
   '> ht\n> tp://discordapp｡\n> com/invite\\another',
@@ -71,6 +78,12 @@ for (const channelId of ['1548950663008878683', '1541307245311164496']) {
     ...base, channelId, content: 'http://discord.gg/complaint', delete: async () => { communityDeleted = true; },
   });
   assert.ok(communityDeleted);
+  assert.match(communityAlert.content, /已刪除訊息/);
+  communityDeleted = false; communityAlert = null;
+  await createScamUpdateHandler({ inScope: () => true, getModChannel: async () => ({ send: async value => { communityAlert = value; } }) })({ content: 'before' }, {
+    ...base, channelId, content: positives[0], delete: async () => { communityDeleted = true; },
+  });
+  assert.ok(communityDeleted, 'edited obfuscated invite should be deleted in monitored channel');
   assert.match(communityAlert.content, /已刪除訊息/);
 }
 let deleted = false, alert;
