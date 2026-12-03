@@ -27,11 +27,21 @@ const BLOCKED_REASON = '攔截指定的不安全邀請連結';
 // Restrict reconstruction to this exact known invite, not arbitrary links.
 const OBFUSCATED_INVITE = /(?<![@\w.-])(?:discordapp\.com\/invite|discord\.gg)\/complaint(?=$|[?#,.;!<>()[\]_~`|])/iu;
 // Discord invite codes are case-sensitive; do not match a different code.
-const EXACT_TICKET_INVITE = /(?<![@\w.-])discordapp\.com\/invite\/([a-z0-9]+)(?=$|[?#,.;!<>()[\]_~`|])/giu;
-const DIRECT_TICKET_INVITE = /(?<![@\w.-])discordapp\.com\/invite\/([a-z0-9]+)(?=$|[?#\s,.;!<>()[\]*_~`|])/giu;
+const EXACT_TICKET_INVITE = /(?<![@\w.-])(?:discord(?:app)?\.com\/invite|discord\.gg)\/([a-z0-9]+)(?=$|[?#,.;!<>()[\]_~`|])/giu;
+const DIRECT_TICKET_INVITE = /(?<![@\w.-])(?:discord(?:app)?\.com\/invite|discord\.gg)\/([a-z0-9]+)(?=$|[?#\s,.;!<>()[\]*_~`|])/giu;
+// Match only the observed full spam wrappers, with a split, quoted invite host.
+// A ticket instruction or an invite on its own is not enough.
+const SPLIT_TICKET_HOST = /di\s*\n\s*>\s*sco\s*\n\s*>\s*rd(?:app)?[。｡.]|dis\s*\n\s*>\s*cord\s*\n\s*>\s*(?:app\s*\n\s*>\s*)?[。｡.]/iu;
+const SPAM_TICKET_WRAPPER = /^(?:#\s*REACH\s+OUT\s+HERE|➠\s*ASK\s+here\s+Please\s+0P£N-A-TlCk£T)\s*$/imu;
+const ANY_OBSERVED_INVITE = /(?<![@\w.-])(?:discord(?:app)?\.com\/invite|discord\.gg)\/[a-z0-9_-]{2,32}(?=$|[?#,.;!<>()[\]_~`|])/iu;
+// Public report, 2025: https://www.reddit.com/r/regex/comments/1kezzle/
+// Vanity codes can be reassigned; require the reported text as well as the code.
+const REPORTED_TICKET_TEXT = /\bclick\s+to\s+submit\s+a\s+ticket\b/iu;
+const REPORTED_TICKET_INVITE = /(?<![@\w.-])discord\.gg\/submit-a-ticket(?=$|[?#\s,.;!<>()[\]*_~`|])/u;
 function isBlockedInvite(content) {
   if (BLOCKED_INVITE.test(content)) return true;
   if ([...content.matchAll(DIRECT_TICKET_INVITE)].some(match => match[1] === 'PgHaDtW2ma')) return true;
+  if (!WARNING.test(content) && REPORTED_TICKET_TEXT.test(content) && REPORTED_TICKET_INVITE.test(content)) return true;
   const reconstructed = content
     .replace(/^\s*>\s?/gmu, '')
     .replace(/[。｡]/gu, '.')
@@ -39,8 +49,13 @@ function isBlockedInvite(content) {
     .replace(/[\s*<]/gu, '');
   if (OBFUSCATED_INVITE.test(reconstructed)) return true;
   const ticket = reconstructed.replace(/\/{2,}/gu, '/')
-    .replace(/https?:\/@(?=discordapp\.com\/invite\/PgHaDtW2ma(?:$|[?#,.;!<>()[\]_~`|]))/giu, 'https:/');
-  return [...ticket.matchAll(EXACT_TICKET_INVITE)].some(match => match[1] === 'PgHaDtW2ma');
+    .replace(/https?:\/@(?=(?:discord(?:app)?\.com\/invite|discord\.gg)\/PgHaDtW2ma(?:$|[?#,.;!<>()[\]_~`|]))/giu, 'https:/');
+  if ([...ticket.matchAll(EXACT_TICKET_INVITE)].some(match => match[1] === 'PgHaDtW2ma')) return true;
+  if (!WARNING.test(content) && SPAM_TICKET_WRAPPER.test(content) && SPLIT_TICKET_HOST.test(content)) {
+    const unwrapped = ticket.replace(/https?:\/@(?=(?:discord(?:app)?\.com\/invite|discord\.gg)\/)/giu, 'https:/');
+    return ANY_OBSERVED_INVITE.test(unwrapped);
+  }
+  return false;
 }
 
 function eligibleMessage(message, inScope) {

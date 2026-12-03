@@ -29,6 +29,8 @@ const positives = [
   '# REACH OUT HERE\n\n> >**<ht\n> tp\n> \n> :////\\\\\\@dis\n> cord\n> app\n> .com/\n> invite\\\n> PgHaDtW2ma>>**\n\n─  ─',
   'https://discordapp.com/invite/PgHaDtW2ma',
   'https://discordapp.com/invite/PgHaDtW2ma 請注意',
+  'https://discord.com/invite/PgHaDtW2ma',
+  'https://discord.gg/PgHaDtW2ma',
   '➠ ASK here Please 0P£N-A-TlCk£T\n\n> **><ht\n> tp\n> \n> ://di\n> sco\n> rdapp｡\n> com/invite\\complaint>**\n\n─ ★ ─',
   '> **><ht\n> tp\n> ://di\n> sco\n> rdapp｡\n> com/invite\\complaint>**',
   '**http://discordapp.com/invite/complaint**',
@@ -66,6 +68,27 @@ const negatives = [
   'https://notdiscordapp.com/invite/complaint',
   'https://discord.gg/complaint2', 'https://notdiscord.gg/complaint', 'https://discord.gg/another',
 ];
+// Different invite codes embedded in the two observed split-URL spam wrappers.
+for (const sample of [positives[0].replace('PgHaDtW2ma', 'AbCd1234'), positives[5].replace('complaint', 'AbCd1234')]) {
+  assert.ok(classifyScamTest({ ...base, content: sample }), 'observed wrapper with changed invite');
+  assert.equal(classifyScamTest({ ...base, content: sample.replace(/REACH OUT HERE|ASK here Please 0P£N-A-TlCk£T/u, 'ordinary discussion') }), null);
+  assert.equal(classifyScamTest({ ...base, content: `不要點這個詐騙連結\n${sample}` }), null);
+}
+assert.equal(classifyScamTest({ ...base, content: '# REACH OUT HERE\nhttps://discordapp.com/invite/AbCd1234' }), null);
+for (const domain of ['.com/\n> invite', '.gg']) {
+  const sample = positives[0].replace('> app\n> .com/\n> invite', `> ${domain}`).replace('PgHaDtW2ma', 'AbCd1234');
+  assert.ok(classifyScamTest({ ...base, content: sample }), `split invite ${domain}`);
+  assert.equal(classifyScamTest({ ...base, content: sample.replace('REACH OUT HERE', 'ordinary discussion') }), null);
+}
+assert.equal(classifyScamTest({ ...base, content: 'https://discord.gg/AbCd1234' }), null);
+assert.equal(classifyScamTest({ ...base, content: 'https://discord.com/invite/AbCd1234' }), null);
+assert.ok(classifyScamTest({ ...base, content: '[ CLICK TO SUBMIT A TICKET] >Image: https://discord.gg/submit-a-ticket!' }));
+for (const content of [
+  'https://discord.gg/submit-a-ticket',
+  'click to submit a ticket https://discord.gg/submit-a-ticket2',
+  '不要點詐騙連結 [ CLICK TO SUBMIT A TICKET] >Image: https://discord.gg/submit-a-ticket!',
+  'click to submit a ticket https://notdiscord.gg/submit-a-ticket',
+]) assert.equal(classifyScamTest({ ...base, content }), null, content);
 for (const content of positives) assert.ok(classifyScamTest({ ...base, content }), content);
 for (const content of negatives) assert.equal(classifyScamTest({ ...base, content }), null, content);
 assert.equal(classifyScamTest({ ...base, channelId: 'another', content: positives[0] }), null);
