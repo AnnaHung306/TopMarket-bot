@@ -155,8 +155,11 @@ export async function verifySummaryClaims(parsed, messages, { apiKey, model = 'g
   for (const check of result.checks) {
     if (!originals.has(check.key) || checked.has(check.key) || !['accurate', 'corrected', 'cannot_verify'].includes(check.verdict) || typeof check.text !== 'string') throw Error('SUMMARY_REVIEW_INVALID');
     if (check.verdict !== 'cannot_verify' && !check.text.trim()) throw Error('SUMMARY_REVIEW_INVALID');
-    if (check.verdict === 'accurate' && check.text !== originals.get(check.key).claim) throw Error('SUMMARY_REVIEW_INVALID');
-    checked.set(check.key, check);
+    // An "accurate" verdict must preserve the original claim exactly. If the
+    // reviewer rewrites it anyway, keep the source for human review instead.
+    checked.set(check.key, check.verdict === 'accurate' && check.text !== originals.get(check.key).claim
+      ? { ...check, verdict: 'cannot_verify', text: '' }
+      : check);
   }
   return Object.fromEntries(['events', 'sentiment', 'pending'].map(section => [section, parsed[section].map((item, index) => {
     const check = checked.get(`${section}:${index}`);

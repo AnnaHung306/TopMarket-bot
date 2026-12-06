@@ -68,7 +68,10 @@ const unverified=await verifySummaryClaims(badClaim,noYield,{apiKey:'fake',fetch
 const unverifiedText=renderSummary(unverified,noYield);
 assert.match(unverifiedText,/待人工核對（原文摘錄/);assert.match(unverifiedText,/好几天没收益/);assert.doesNotMatch(unverifiedText,/並取得收益/);
 await assert.rejects(() => verifySummaryClaims(badClaim,noYield,{apiKey:'fake',fetchImpl:async()=>({ok:true,json:async()=>({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({checks:[]})}]}]})})}), /SUMMARY_REVIEW_INVALID/);
-await assert.rejects(() => verifySummaryClaims(badClaim,noYield,{apiKey:'fake',fetchImpl:async()=>({ok:true,json:async()=>({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({checks:[{key:'events:0',verdict:'accurate',text:'擅自變更的文字'}]})}]}]})})}), /SUMMARY_REVIEW_INVALID/);
+const alteredAccurate = await verifySummaryClaims(badClaim,noYield,{apiKey:'fake',fetchImpl:async()=>({ok:true,json:async()=>({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({checks:[{key:'events:0',verdict:'accurate',text:'擅自變更的文字'}]})}]}]})})});
+assert.match(renderSummary(alteredAccurate,noYield), /待人工核對（原文摘錄/);
+assert.match(renderSummary(alteredAccurate,noYield), /好几天没收益/);
+assert.doesNotMatch(renderSummary(alteredAccurate,noYield), /擅自變更的文字/);
 let attempts = 0;
 const retryApi = async (url, options) => {
   if (JSON.parse(options.body).text.format.name === 'discord_summary_review') return api(url, options);
