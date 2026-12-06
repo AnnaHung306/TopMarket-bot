@@ -2,11 +2,33 @@
 
 ## Discord 機器人
 
+### 礦層開放通知
+
+既有 Bot 可讀取遊戲的獨立礦層通知佇列，只有排定時間到且前層礦門已挖出才發通知。預設關閉，`dry-run` 僅只讀預檢，不領取或發送；測試期間禁止標記所有人。正式啟用清單、權限、防重及失敗處理見 [礦層通知設定](mining/layer-notifications.md)。此功能不改每日活動、錢包或獎勵發放流程。
+
+### 每日活動（僅供私人頻道測試）
+
+Giveaway 由 Giveaway Boat 處理；本程式不得建立、接受或結算 Giveaway。兩項活動預定週一至週五台灣時間 10:00 開始、隔日 09:00 截止結算，隔日 10:00 發 MOD 報告並重置計數；週五的活動週六結算及報告，週末不開新場。每場獎項為 2U 兩名，由 MOD 人工發放。答題資格計算自該場開啟起指定聊天頻道的 10 則訊息，討論串及機器人訊息不計。資格只讀訊息中繼資料，不存訊息內容；已刪除、機器人無權讀取或 Discord 不再提供的訊息不能算入。
+
+MOD 在私人 `mod-only` 頻道使用 `/dailyquiz add`，填寫台灣時間日期、問題、A–D 選項及正確答案；10:00 後不能新增當天的題目。指令預設只開放管理員，必須在 Discord 的該指令覆寫明確允許 MOD；程式也會檢查伺服器、頻道及 MOD 身分。答案在截止前僅回覆提交者本人；每人每場只能提交一次，得獎者從答對者抽出。
+
+設定 `DAILY_ENABLED=true`、`DAILY_GUILD_ID`、`DAILY_CHANNEL_ID`、`DAILY_MOD_CHANNEL_ID`、`DAILY_GROUP_CATEGORY_ID`、`DAILY_MODERATOR_ROLE_ID`、`DAILY_BOT_ROLE_ID`、`DAILY_GIVEAWAY_BOAT_ID`。計入 Group chat 類別下的文字頻道，包含 `mod-only`，不計討論串；機器人必須能檢視並讀取所列頻道的訊息歷史。私人頻道必須明確拒絕 @everyone 並允許 MOD 和指定機器人；使用者驗收並授權前不開放一般成員。
+
+Giveaway 資格橋接有單一測試者模式與新的一般成員模式，兩者預設均關閉。一般成員模式的本機實作尚未經 Discord 實測或驗收，不得當成正式活動使用。週一至週五 10:00 啟動的活動以該場開始後的 20 則訊息授予資格身分組，該場隔日 09:00 截止。Bot 需要管理身分組權限；Giveaway Boat 需額外設定並驗證身分組要求、報名保留與私人活動設定。
+
+2026-11-22 於私人 `mod-only` 測試 Giveaway Boat：設定兩個名額及測試身分組後，單一測試者成功報名；移除其身分組後，參賽人數由 1 變為 0，參賽名單顯示無人，手動結束時亦無得獎者。此結果只驗證該場設定與單人撤銷，不代表已驗證兩名真人得獎或所有設定。測試橋接已在本機增加取消紀錄優先的保護，避免重新發放資格；本機指令已連接資料庫與移除測試身分組流程，但尚未完成 Discord 端到端測試，測試指令已從伺服器移除。
+
+測試橋接僅在 `daily_giveaway_sessions` 中已綁定的私人測試場次，由指定 Giveaway Boat 發出明確結果後，才於結算後的 10:00 撤掉舊測試身分組；不再等待完整名單交接。若無法確認結果，仍會阻擋重置。答題新增結算前 15 分鐘的參賽者刷頻提示及限 MOD 私人頻道查詢指令，僅供人工審核；清單不透露答題選項。Giveaway Boat 的實際參賽名單尚未自動串接，需由 MOD 手動查看。這些新增功能尚未部署。
+
+排程使用常駐 Bot 程序，每 30 秒檢查；必須只執行一個實例，資料保存在 PostgreSQL。Bot 在活動時間中途恢復時會嘗試建立尚未發布的活動；已截止的既有活動會在恢復後結算。如果整場活動期間都離線，該場不會補辦。資料庫或 Discord 權限故障時不會以假資料接受報名。公告傳送後若程式中斷，重啟會先核對頻道中的機器人訊息再重試；頻道歷史不可讀或過多時需人工排查。
+
+此功能尚未經真實 Discord 活動流程驗收，未經使用者確認前勿公開使用。設定失敗時，每日活動不啟用，既有 `/wallet` 可繼續啟動；這是故障隔離，並非替代資料或備用活動流程。
+
 Discord 的 PNG 由無畫面的 Chromium 離線執行 Gavin 原本的報表頁與 `renderWalletPoster` 產生，使用相同的版面、欄位與渲染程式；不為海報額外呼叫 Alchemy。Railway 以根目錄 `Dockerfile` 安裝 Chromium，執行環境使用 Node.js 22。
 
 討論串命名為「用戶名 錢包報表查詢」，優先使用伺服器顯示名稱；報表完成時只標記發起指令的用戶，不標記角色或所有人。
 
-每次 `/wallet` 查詢會從 `assets/tenor-cat-wait/manifest.json` 隨機選取一張 GIF，只在頻道的初始回覆附上 GIF，等待文字為「貓貓正在努力工作，請稍後... 完成後會拍拍通知」，不附外部來源連結或預覽。機器人會建立獨立討論串，並在初始回覆放入討論串入口；討論串只顯示文字進度、分析報告和 PNG 海報，不重複發 GIF。完成時以「拍拍 @用戶」標記查詢者。素材來源記錄於 `assets/tenor-cat-wait/SOURCES.md`。部署時須將素材目錄與 `scripts/verify-cat-assets.mjs` 一併納入 Git 提交；`npm start` 前會驗證清單與檔案雜湊。
+在工具箱頻道發起的 `/wallet` 查詢會從 `assets/tenor-cat-wait/manifest.json` 隨機選取一張 GIF，只在頻道的初始回覆附上 GIF，等待文字為「貓貓正在努力工作，請稍後... 完成後會拍拍通知」，不附外部來源連結或預覽。機器人會建立獨立討論串，並在初始回覆放入討論串入口；討論串只顯示文字進度、分析報告和 PNG 海報，不重複發 GIF。完成時以「拍拍 @用戶」標記查詢者。在工具箱所屬討論串內使用 `/wallet` 時，機器人會直接在原串回覆等待文字、進度、文字報表與 PNG，完成時標記發起者。素材來源記錄於 `assets/tenor-cat-wait/SOURCES.md`。部署時須將素材目錄與 `scripts/verify-cat-assets.mjs` 一併納入 Git 提交；`npm start` 前會驗證清單與檔案雜湊。
 
 機器人提供 `/wallet address:錢包地址`，直接在 Discord 回覆收支摘要與 PNG 海報。能看到頻道及討論串的人也能看到錢包地址與結果。報表只包含可識別的收支，不包含持倉估值。
 
@@ -14,9 +36,13 @@ Discord 的 PNG 由無畫面的 Chromium 離線執行 Gavin 原本的報表頁�
 
 Railway 日誌的 `wallet_query` 會記錄查詢時間、原生分頁數、RPC HTTP 請求數與估算 CU。同時查詢同一地址的紀錄使用同一個 `query_id`，統計 CU 時每個 ID 算一次。實際用量以 Alchemy 儀表板為準。`wallet_delivery` 會另記錄 Chromium 產生 PNG、上傳 Discord 及整體耗時。
 
-需要 Node.js 22+、Discord Bot、Alchemy Base API key，以及 PostgreSQL 資料庫。使用 Railway PostgreSQL 時設定 `DATABASE_DRIVER=postgres` 並將 `DATABASE_URL` 指向資料庫服務；未設定此選項時沿用 Neon。設定 `DISCORD_TOKEN`、`DISCORD_CLIENT_ID`、`ALCHEMY_API_KEY`、`DATABASE_URL`；可選 `DISCORD_GUILD_ID`，讓指令在指定伺服器較快出現。設定 `DISCORD_WALLET_CHANNEL_ID` 後，其他頻道的 `/wallet` 會立即私密拒絕。Token 與資料庫連線字串應保存為 Railway 變數，切勿提交或貼在公開訊息中。
+需要 Node.js 22+、Discord Bot、Alchemy Base API key，以及 PostgreSQL 資料庫。使用 Railway PostgreSQL 時設定 `DATABASE_DRIVER=postgres` 並將 `DATABASE_URL` 指向資料庫服務；未設定此選項時沿用 Neon。設定 `DISCORD_TOKEN`、`DISCORD_CLIENT_ID`、`ALCHEMY_API_KEY`、`DATABASE_URL`；可選 `DISCORD_GUILD_ID`，讓指令在指定伺服器較快出現。必須將 `DISCORD_WALLET_CHANNEL_ID` 設為 bot-toolbox 的頻道 ID，所有身分組的 `/wallet` 都只接受該頻道及其所屬討論串；其他頻道及其討論串會收到私密提示。設定缺漏、空字串或僅空白時，`/wallet` 會私密回覆設定未完成，其他 Bot 功能可繼續運作。Token 與資料庫連線字串應保存為 Railway 變數，切勿提交或貼在公開訊息中。
 
-1. 在 Discord Developer Portal 建立 Application 與 Bot，取得 Application ID 和 Bot Token。使用 OAuth2 URL Generator 勾選 `bot` 和 `applications.commands`，並給機器人「檢視頻道」「傳送訊息」「建立公開討論串」「在討論串傳送訊息」「附加檔案」權限，再邀請到伺服器。錢包功能本身不需要訊息內容等 privileged intents；私人聊天室監測服務需啟用 Message Content Intent。
+`/times`、`/bindwallet address` 與 `/mywallet` 可在 bot-toolbox 及其討論串使用，結果只回覆本人。`/times` 使用啟用的每日活動設定與 `DAILY_GROUP_CATEGORY_ID`，讀取所有該分類下文字頻道的完整歷史，失敗時不回報計數。非活動期間不提供本場計數。`/bindwallet` 使用既有 `DATABASE_URL` 儲存每個伺服器和使用者的地址；資料表由 bot 在首次使用時建立，因此資料庫帳號須有建表權限。此功能僅記錄地址，並未驗證錢包所有權。使用 `/mywallet` 可私密查看；再次使用 `/bindwallet` 可更改。此功能與既有 `/wallet` 報表彼此獨立。
+
+MOD 也可在 `DAILY_MOD_CHANNEL_ID` 指定的 mod-only 頻道使用這三個指令；伺服器會核對 `DAILY_GUILD_ID` 和 `DAILY_MODERATOR_ROLE_ID`，不開放 mod-only 下的討論串。綁定使用正式資料庫，變更後與 bot-toolbox 讀到的地址相同。
+
+1. 在 Discord Developer Portal 建立 Application 與 Bot，取得 Application ID 和 Bot Token。使用 OAuth2 URL Generator 勾選 `bot` 和 `applications.commands`，並給機器人「檢視頻道」「傳送訊息」「建立公開討論串」「在討論串傳送訊息」「附加檔案」權限，再邀請到伺服器。這個機器人不需要訊息內容等 privileged intents。
 2. 在 Railway 建立從本儲存庫部署的服務，設定上述變數。Railway 使用 `npm start` 執行常駐程序；請維持單一實例。可使用 Railway PostgreSQL，並以服務參照提供 `DATABASE_URL`。不需要公開網域或 HTTP 服務。
 3. 若使用私人 MOD 頻道，讓 `@everyone` 無法檢視頻道，允許 MOD 身分組，並單獨允許機器人檢視、發言、建立公開討論串與附加檔案；將頻道 ID 設為 `DISCORD_WALLET_CHANNEL_ID`。置頂使用說明後，等待部署成功，在該頻道輸入 `/wallet` 並填入 Base 地址。若使用全域指令，Discord 的指令同步可能需要一些時間。
 
@@ -40,6 +66,41 @@ PostgreSQL 每個已查錢包保存一列收支累計、已完整處理的區塊
 舊的全站回補已停止，既有資料保留。維護用的 `npm run sync:history` 是獨立工具，不會從網站啟動。
 
 `npm run build` 和 `npm run validate` 驗證原可攜式 Worker 工件。網站只讀 Base，收入為已識別款項。
+# Giveaway Boat registration prototype (private testing only)
+
+When `DAILY_GIVEAWAY_TEST_ENABLED=true`, `/giveaway-track` can bind a date to a Giveaway Boat message in `mod-only`. The handler requires the configured moderator role and private channel, verifies the message author, creation date and giveaway button, and refuses to replace an existing binding. Discord's default command permissions are administrator-only; moderator visibility must be configured and verified separately.
+
+The single-tester role bridge clears the previous role at or after 10:00 only after the registered draw is confirmed; the user waived the full participant-list delivery requirement. No supported automated participant-list integration exists. The command and role bridge have not been deployed or tested end-to-end in Discord. The existing message-history counting window is independent of this guard and does not yet implement a deferred count reset. Giveaway Boat had no configured schedule in the previously observed dashboard; do not treat this prototype as automatic giveaway operation.
+
+General-member bridge is implemented locally behind `DAILY_GIVEAWAY_ENABLED=true` (default false, mutually exclusive with `DAILY_GIVEAWAY_TEST_ENABLED`). It scans the group's text-channel message metadata, adds the role for users with at least 20 messages, and applies per-user giveaway cancellation. A MOD must first register the actual Giveaway Boat post with `/giveaway-track`; role reset is blocked unless the prior registered result can be confirmed. This does not create or schedule Giveaway Boat activities, and it cannot read its complete entrant list. Role recovery is limited to grants recorded by this application; unrelated or untracked roles are never bulk removed. Full-history scans can be slow and fail closed at the configured scan limit. The current implementation has not been exercised with real general members or accepted for deployment.
+
+The quiz cancellation command can operate when the giveaway bridge is disabled; selecting giveaway in that situation reports that the giveaway qualification feature is unavailable. Default Discord command permissions restrict visibility to administrators until configured separately, while every operation also checks the configured MOD role and private channel server-side.
+
+For repeat-warning integration, `DAILY_INCIDENT_DATABASE_URL` may point to the PostgreSQL database used by the group-chat service. The activity database continues to store activity entries; only the selected participants' incident aggregates are read from that separate source. If the URL is omitted the existing activity database is used as a fallback, so it must contain the same incident table; an inaccessible or missing incident store fails the report rather than fabricating zero warnings. Cross-database access and permissions must be configured and verified before deployment.
+
+Release blockers: the actual giveaway schedule and moderator command visibility are unverified, and draw confirmation requires Discord to expose Giveaway Boat message content, embeds and components. The current entrypoint requests only the Guilds intent; Developer Portal and effective API access have not been verified for this checkout. `/cancel` has not been verified in real Discord with a general member, and role cancellation does not by itself prove removal from Giveaway Boat. Keep the activity private before explicit release authorization. Existing local and hosted work from other sessions must be integrated only with user approval and without overwriting their changes.
+
+The optional `DAILY_PUBLIC_ACTIVITY_ENABLED` switch defaults to false. It is preparation only: it does not change Discord permissions or authorize a release. When enabled it requires a separate activity channel with an explicit @everyone View Channel allow and an explicit deny for `DAILY_UNVERIFIED_ROLE_ID`; it rejects unexpected explicit channel-view grants. The MOD channel must remain separate, deny @everyone and only grant view to configured MOD and bot identities. Discord Administrator permission bypasses channel overwrites, and role combinations and member-specific grants must be audited before activation. The `/dailyquiz` question-management command remains in the private MOD channel in this mode.
+
+Public-mode quiz interactions fetch the member's current roles before showing choices and before recording an answer. The general Giveaway bridge also refuses to grant its eligibility role to an Unverified member and removes recorded grants on subsequent reconciliation. Reconciliation is periodic, not instantaneous, and only covers grants recorded by this application. Existing or manually granted eligibility roles are outside its control; verify that the dedicated role starts empty, is not granted elsewhere, and confirm Giveaway Boat's entry/removal behavior before activation. No complete exclusion of previously registered Giveaway Boat entrants has been verified. If member-role access fails, eligibility checks fail rather than treating the member as verified.
+
+`/cancel` checks the moderator role and private channel and records a disqualification only for the selected activity and the current round's start date. Selecting quiz removes an existing quiz answer without changing the giveaway role; selecting giveaway attempts to revoke the configured role without changing quiz entries. Each activity must be cancelled separately when both are affected. After midnight and before 09:00 the active round still belongs to the previous start date; no cancellation is made between 09:00 and the next opening. Later rounds use their own date and do not inherit the cancellation. Role removal failure leaves the giveaway disqualification recorded and reports that the result needs follow-up. The caller must verify Giveaway Boat's participant list manually; revoking a role is not proof of removal under every configuration. The bot needs Manage Roles and must be above both the target member and the role. General-member mode, moderator command visibility and actual Giveaway Boat entrant removal have not been verified in Discord. Do not deploy.
+
+Isolated PostgreSQL and simulated Discord tests verified the MOD guard, separately cancelling each activity, preserving the other activity, assigning a post-midnight cancellation to the preceding round, rejecting at 09:00, and using fresh cancellation records for the next activity day. Earlier isolated tests also covered role-operation failure and retry. These tests did not verify real Discord command visibility, real Discord permissions, full next-round giveaway eligibility, or removal of a Giveaway Boat entrant.
+
+`DAILY_SNAPSHOT_ENABLED=true` opts the local prototype into hourly activity snapshots. At each 09:00–21:00 slot it rebuilds the current activity's per-channel counts and scan cursor in one database transaction per channel; the 09:00 snapshot belongs to the preceding activity and the 10:00 snapshot belongs to the new activity. The hourly rebuild also reconciles deleted messages. A request reads the snapshot, scans messages newer than its cursor, and batch-checks cached messages so deletions since the snapshot do not count. If no snapshot exists, the initial request scans history back to the activity start; if a cached message cannot be decided from an around-page, an exact-message lookup is used. Permission failures and incomplete scans fail closed. These alternatives can be slower; the feature is disabled by default and still requires end-to-end validation, failure/restart tests and representative performance measurements before deployment.
+
+When snapshots are enabled, retention keeps the Taiwan calendar date of the current tick and the two preceding calendar dates. It deletes older rows only from `daily_chat_snapshot_messages`, `daily_chat_snapshot_counts` and `daily_chat_snapshot_cursors`, atomically in one database transaction. The scheduler checks after startup and each Taiwan date change, independently of Discord access; failure is logged and retried on subsequent ticks. An isolated PostgreSQL test verified rollback, retry and preservation of unrelated activity tables. This has not been deployed or validated against live production data.
+
+
+### Verified-only activity audience (not enabled by default)
+
+Set `DAILY_VERIFIED_ROLE_ID` alongside `DAILY_PUBLIC_ACTIVITY_ENABLED=true` and `DAILY_UNVERIFIED_ROLE_ID` only after validating the intended channel permissions. In this mode the activity channel must deny @everyone, explicitly allow the Verified role, and deny the Unverified role; the MOD channel remains separately private. Since Discord role allows can override a different role's deny, every Unverified member's effective channel permissions are checked before activity operations. A complete guild member scan is required; an error, count mismatch, or Unverified member with access stops activity processing. The scan requires the Discord application's privileged Server Members Intent to be enabled in the Developer Portal. Enabling it gives the app access to guild member data and requires authorization.
+
+This check detects unsafe access at scan time; it does not prevent a newly overlapping member from viewing the channel between scans. Member-specific denies require independent lifecycle management when verification changes. Member scans happen on activity checks and quiz interactions and may be costly for large guilds. Validate access, intent availability, scan timing and load before deployment. The existing non-Verified public mode remains unchanged.
+
+Production Giveaway role grants use `daily_giveaway_member_role_grants`; the older `daily_giveaway_role_grants` table is retained unchanged for audit. Each legacy row must either be separately investigated or documented in `daily_giveaway_legacy_test_grants` as a verified private test with its original test role, private channel, and evidence. Classification is an explicit operator action after checking the live row and evidence, not an automatic migration. Test role and channel must differ from production, evidence must be nonempty, and any unclassified legacy row stops production eligibility processing. Classification does not prove a real giveaway ended: production grants continue to require confirmation of the registered Giveaway Boat result before rollover. Do not classify a real or uncertain grant as a test.
+
 # 社群聊天室回覆與審核（預設僅私人頻道）
 
 `discord-trial-runner.mjs` 的關鍵字回覆、疑似刷頻及詐騙偵測預設只處理私人 `#mod-only`。`DISCORD_COMMUNITY_MODERATION_ENABLED=true` 且台灣時間 2026-11-23 09:00 起，才額外處理 `#general-chat` 與 `#chinese`；其他頻道不在範圍。設定預設為 false，推送或部署程式本身不會開放一般頻道。
