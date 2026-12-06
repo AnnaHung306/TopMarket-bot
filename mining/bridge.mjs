@@ -14,6 +14,15 @@ export function createMiningBridge({origin,token,fetchFn=fetch}){
     return body;
   }
   return {
+    async layerNotifications(){return request('/internal/discord/layer-notifications')},
+    async claimLayerNotification(){
+      const data=await request('/internal/discord/layer-notifications/claim',{method:'POST',body:'{}'});
+      if(!Object.hasOwn(data,'notification'))throw Error('MINING_BRIDGE_RESPONSE_INVALID');
+      return data.notification;
+    },
+    async startLayerNotification(data){return request('/internal/discord/layer-notifications/sending',{method:'POST',body:JSON.stringify(data)})},
+    async finishLayerNotification(data){return request('/internal/discord/layer-notifications/result',{method:'POST',body:JSON.stringify(data)})},
+    async failLayerNotification(data){return request('/internal/discord/layer-notifications/failure',{method:'POST',body:JSON.stringify(data)})},
     async player(discordId){
       if(typeof discordId!=='string'||!snowflake.test(discordId))throw Error('MINING_DISCORD_ID_INVALID');
       const data=await request(`/internal/discord/players/${discordId}`);
