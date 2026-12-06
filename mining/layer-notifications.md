@@ -9,6 +9,7 @@ MINING_LAYER_NOTIFICATIONS_ENABLED=true
 MINING_LAYER_NOTIFICATIONS_MODE=dry-run
 MINING_LAYER_NOTIFICATION_GUILD_ID=<實際伺服器 ID>
 MINING_LAYER_NOTIFICATION_CHANNEL_ID=<event-announcement 實際 ID>
+MINING_LAYER_NOTIFICATION_CHANNEL_NAME=🕶️｜event-announcement
 MINING_LAYER_NOTIFICATION_GAME_URL=https://topmarket.website/mining
 MINING_BRIDGE_ORIGIN=https://topmarket.website
 MINING_DISCORD_BRIDGE_TOKEN=<沿用既有服務密鑰，勿貼聊天或提交 Git>
@@ -24,7 +25,7 @@ MINING_DISCORD_BRIDGE_TOKEN=<沿用既有服務密鑰，勿貼聊天或提交 Gi
 https://topmarket.website/mining
 ```
 
-發送前必須具備 ViewChannel、SendMessages、EmbedLinks、ReadMessageHistory、MentionEveryone；頻道 ID、guild ID、名稱及類型均需相符。正常每 30 秒輪詢，錯誤時退避至最多 5 分鐘。
+發送前必須具備 ViewChannel、SendMessages、EmbedLinks、ReadMessageHistory、MentionEveryone；頻道 ID、guild ID、完整名稱及類型均需相符。完整名稱支援已核實的圖示／分隔符前綴，未設定時維持純 `event-announcement`，不能憑名稱換目標或自動改頻道名。正常每 30 秒輪詢，錯誤時退避至最多 5 分鐘。
 
 遊戲後端保存活動世代與礦層唯一的通知、領取鎖及 Discord 訊息 ID。Discord 明確拒絕可重試；逾時／5xx／憑據遺失必須先核對既有 Bot 自己訊息的事件標記，不能直接再 ping。歷史核對最多讀 10 頁、每頁 100 筆；仍無法確定就保留 `uncertain` 並寫錯誤，交由管理端人工核對，不阻擋其他礦層。這個界線刻意保留，不能把未知當成功或保證任意外部故障下絕對 exactly-once。
 

@@ -44,6 +44,8 @@ export function createLayerNotifier({client,env,PermissionsBitField,fetchFn=fetc
   if(!['dry-run','send'].includes(mode)||mode==='send'&&(env.MINING_BRIDGE_TEST_ENABLED==='true'||env.RAILWAY_ENVIRONMENT_NAME==='testing'||env.MINING_TEST_X_ID))throw error('MINING_LAYER_MODE_INVALID');
   const guildId=env.MINING_LAYER_NOTIFICATION_GUILD_ID,channelId=env.MINING_LAYER_NOTIFICATION_CHANNEL_ID;
   if(!snowflake.test(guildId||'')||!snowflake.test(channelId||''))throw error('MINING_LAYER_TARGET_INVALID');
+  const channelName=env.MINING_LAYER_NOTIFICATION_CHANNEL_NAME||'event-announcement';
+  if(typeof channelName!=='string'||channelName.length>100||!channelName.endsWith('event-announcement')||/[\r\n\p{Cc}\p{Cf}]/u.test(channelName))throw error('MINING_LAYER_TARGET_NAME_INVALID');
   const gameUrl=env.MINING_LAYER_NOTIFICATION_GAME_URL;
   let url;try{url=new URL(gameUrl)}catch{throw error('MINING_LAYER_URL_INVALID')}
   if(url.protocol!=='https:'||url.search||url.hash||url.username||url.password)throw error('MINING_LAYER_URL_INVALID');
@@ -54,7 +56,7 @@ export function createLayerNotifier({client,env,PermissionsBitField,fetchFn=fetc
     // A reconnect may have missed role updates; use fresh role permissions.
     await guild.roles.fetch();
     const channel=await client.channels.fetch(channelId,{force:true});
-    if(!channel||channel.id!==channelId||channel.guildId!==guildId||![0,5].includes(channel.type)||channel.name!=='event-announcement')throw error('MINING_LAYER_CHANNEL_MISMATCH');
+    if(!channel||channel.id!==channelId||channel.guildId!==guildId||![0,5].includes(channel.type)||channel.name!==channelName)throw error('MINING_LAYER_CHANNEL_MISMATCH');
     const permissions=channel.permissionsFor(member);
     for(const name of needed)if(!permissions?.has(PermissionsBitField.Flags[name]))throw error(`MINING_LAYER_PERMISSION_${name.toUpperCase()}`);
     return channel;

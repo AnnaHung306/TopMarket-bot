@@ -49,6 +49,16 @@ test('wrong guild, channel, name or channel type cannot send',async t=>{
   }
 });
 
+test('verified decorated channel names use an exact configured match while retaining fixed channel and guild IDs',async t=>{
+  const f=await setup(t,{mode:'dry-run'});f.channel.name='🕶️｜event-announcement';
+  await assert.rejects(f.module.poll(),{code:'MINING_LAYER_CHANNEL_MISMATCH'});
+  const env={...f.env,MINING_LAYER_NOTIFICATION_CHANNEL_NAME:f.channel.name};
+  const notifier=createLayerNotifier({client:f.client,env,PermissionsBitField,logger:f.logger});
+  assert.equal((await notifier.poll()).permissions,true);assert.equal(f.sent.length,0);
+  f.channel.id='1555611580656525321';await assert.rejects(notifier.poll(),{code:'MINING_LAYER_CHANNEL_MISMATCH'});
+  for(const name of ['general','event-announcement\n','🕶️｜event-announcement\u200b'])assert.throws(()=>createLayerNotifier({client:f.client,env:{...env,MINING_LAYER_NOTIFICATION_CHANNEL_NAME:name},PermissionsBitField}));
+});
+
 test('production message has one explicit everyone mention, fixed game link and enforced stable nonce',async t=>{
   const f=await setup(t),result=await f.module.poll();assert.equal(result.delivered,true);assert.equal(f.sent.length,1);
   const message=f.sent[0];assert.match(message.content,/^@everyone.*B2 水晶礦區/);assert.match(message.content,/https:\/\/topmarket.website\/mining$/);
