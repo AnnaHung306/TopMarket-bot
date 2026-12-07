@@ -3,14 +3,24 @@ import { PermissionFlagsBits } from 'discord.js';
 const GUILD = '1541304826674155550';
 export const MOD_CHANNEL = '1572821315507855430';
 const COMMUNITY_CHANNELS = new Set(['1541307245311164496', '1548950663008878683']);
+export const SCAM_CHANNELS = new Set([...COMMUNITY_CHANNELS, '1579429758008033321']);
 const COMMUNITY_START = Date.parse('2026-11-23T09:00:00+08:00');
 
 // Public monitoring requires both explicit configuration and the agreed time.
-export function createChannelScope({ communityEnabled = false, now = Date.now } = {}) {
+function scopedChannels(channels, { communityEnabled = false, now = Date.now } = {}) {
   return message => message.guildId === GUILD && (
     message.channelId === MOD_CHANNEL ||
-    (communityEnabled && now() >= COMMUNITY_START && COMMUNITY_CHANNELS.has(message.channelId))
+    (communityEnabled && now() >= COMMUNITY_START && channels.has(message.channelId))
   );
+}
+
+export function createChannelScope(options) {
+  return scopedChannels(COMMUNITY_CHANNELS, options);
+}
+
+// Giveaway monitoring only enables scam checks; other chat automation keeps its own scope.
+export function createScamChannelScope(options) {
+  return scopedChannels(SCAM_CHANNELS, options);
 }
 
 export async function moderatorChannel(message) {

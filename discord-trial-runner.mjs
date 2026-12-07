@@ -9,7 +9,8 @@ import { acquireTrialLock } from './discord-trial-lock.mjs';
 import { startDailySummary } from './discord-daily-summary.mjs';
 import { createSummaryLifecycle } from './discord-summary-lifecycle.mjs';
 import { createSummaryCommand } from './discord-summary-command.mjs';
-import { createChannelScope } from './discord-channel-scope.mjs';
+import { createChannelScope, createScamChannelScope, SCAM_CHANNELS } from './discord-channel-scope.mjs';
+import { startTimedActivityReport } from './discord-timed-activity.mjs';
 import pg from 'pg';
 
 if (!process.env.DISCORD_TOKEN?.trim()) throw new Error('DISCORD_TOKEN is required');
@@ -22,11 +23,13 @@ const scamTestEnabled = process.env.DISCORD_SCAM_TEST_ENABLED === 'true';
 const summaryEnabled = process.env.DISCORD_DAILY_SUMMARY_ENABLED === 'true';
 const communityEnabled = process.env.DISCORD_COMMUNITY_MODERATION_ENABLED === 'true';
 const inScope = createChannelScope({ communityEnabled });
+const scamInScope = createScamChannelScope({ communityEnabled });
 const intents = [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent];
 const client = new Client({ intents, partials: [Partials.Message] });
 const incidentPool = new pg.Pool({ connectionString: process.env.TRIAL_DATABASE_URL });
 const incidentStore = createRepeatIncidentStore(incidentPool);
 let shuttingDown = false;
+let timedActivity = null;
 const summary = createSummaryLifecycle({
   start: () => startDailySummary({ client, connectionString: process.env.TRIAL_DATABASE_URL, apiKey: process.env.OPENAI_API_KEY,
     model: process.env.OPENAI_SUMMARY_MODEL?.trim() || 'gpt-6-luna', canAct: async () => !shuttingDown && await lock.canAct(), makeClient: options => new pg.Client(options),
@@ -36,11 +39,16 @@ const summary = createSummaryLifecycle({
 client.once('clientReady', () => {
   console.log(`Private channel trial ready; scam detection ${scamTestEnabled ? 'enabled' : 'disabled'}`);
   console.log(`Community monitoring ${communityEnabled ? 'enabled' : 'disabled'}`);
+  if (process.env.DISCORD_48H_ACTIVITY_ENABLED === 'true') {
+    timedActivity = startTimedActivityReport({ client, db: incidentPool, canAct: async () => !shuttingDown && await lock.canAct() });
+  } else console.log('TIMED_ACTIVITY_DISABLED');
   if (communityEnabled && scamTestEnabled) {
-    void client.channels.fetch('1548950663008878683').then(channel => {
-      const permissions = channel?.permissionsFor?.(channel.guild.members.me);
-      console.log(`Chinese moderation permissions: view=${!!permissions?.has(PermissionFlagsBits.ViewChannel)} manageMessages=${!!permissions?.has(PermissionFlagsBits.ManageMessages)}`);
-    }).catch(error => console.error('Chinese moderation permission check failed:', error.message));
+    for (const channelId of SCAM_CHANNELS) {
+      void client.channels.fetch(channelId).then(channel => {
+        const permissions = channel?.permissionsFor?.(channel.guild.members.me);
+        console.log(`Scam moderation permissions ${channelId}: view=${!!permissions?.has(PermissionFlagsBits.ViewChannel)} readHistory=${!!permissions?.has(PermissionFlagsBits.ReadMessageHistory)} manageMessages=${!!permissions?.has(PermissionFlagsBits.ManageMessages)}`);
+      }).catch(error => console.error(`Scam moderation permission check failed ${channelId}:`, error.message));
+    }
   }
   if (!summaryEnabled || shuttingDown) return;
   if (!process.env.OPENAI_API_KEY?.trim()) { console.log('Daily summary disabled: API key is missing'); return; }
@@ -58,8 +66,8 @@ client.on('messageCreate', createRepeatWarningHandler({ canAct: lock.canAct, inS
 } }));
 if (scamTestEnabled) {
   const verifiedLinkMode = process.env.DISCORD_VERIFIED_LINK_MODE || 'off';
-  client.on('messageCreate', createScamTestHandler({ canAct: lock.canAct, inScope, verifiedLinkMode }));
-  client.on('messageUpdate', createScamUpdateHandler({ canAct: lock.canAct, inScope, verifiedLinkMode }));
+  client.on('messageCreate', createScamTestHandler({ canAct: lock.canAct, inScope: scamInScope, verifiedLinkMode }));
+  client.on('messageUpdate', createScamUpdateHandler({ canAct: lock.canAct, inScope: scamInScope, verifiedLinkMode }));
 }
 const heartbeat = setInterval(async () => {
   if (shuttingDown || await lock.canAct()) return;
@@ -71,6 +79,7 @@ async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(heartbeat);
+  await timedActivity?.close();
   await summary.close();
   await incidentPool.end();
   await lock.close();
