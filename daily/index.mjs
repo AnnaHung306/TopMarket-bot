@@ -7,6 +7,7 @@ import { hasMessages } from './eligibility.mjs';
 import { initializeSnapshots, pruneSnapshots, refreshScheduledSnapshots, eligibleWithSnapshot } from './message-snapshot.mjs';
 import { createGiveawayQualification } from './giveaway-qualification.mjs';
 import { createMemberGiveawayQualification } from './giveaway-members.mjs';
+import { createRumbleQualification } from './rumble-qualification.mjs';
 import { giveawayTrackCommand, registerGiveaway } from './giveaway-registration.mjs';
 import { drawWinners } from './draw.mjs';
 import { mayManageActivity, cancelCommand } from './moderator-access.mjs';
@@ -56,6 +57,8 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
   const snapshotsEnabled = env.DAILY_SNAPSHOT_ENABLED === 'true';
   const memberGiveawayEnabled = env.DAILY_GIVEAWAY_ENABLED === 'true';
   const fixedResetEnabled = memberGiveawayEnabled && Boolean(env.DAILY_GIVEAWAY_PERSIST_SAFE_START_DAY);
+  const rumbleQualification = env.DAILY_RUMBLE_ENABLED === 'true' ? createRumbleQualification({guildId,roleId:env.DAILY_RUMBLE_ROLE_ID,giveawayRoleId:env.DAILY_GIVEAWAY_ROLE_ID,categoryId:groupCategoryId,client,sql,now,unverifiedRoleId}) : null;
+  if (rumbleQualification && (privateTestChannelId || [moderatorRoleId,botRoleId,unverifiedRoleId,verifiedRoleId].includes(env.DAILY_RUMBLE_ROLE_ID))) throw Error('RUMBLE_ROLE_CONFLICT');
   if (memberGiveawayEnabled && env.DAILY_GIVEAWAY_TEST_ENABLED === 'true') throw Error('DAILY_GIVEAWAY_MODES_CONFLICT');
   if (publicEnabled && env.DAILY_GIVEAWAY_TEST_ENABLED === 'true') throw Error('DAILY_PUBLIC_TEST_CONFIGURATION_INVALID');
   const giveawayQualification = memberGiveawayEnabled ? createMemberGiveawayQualification({
@@ -65,7 +68,7 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
     channelIds: groupChannelIds, categoryId: groupCategoryId, client, sql, now,
     checkEligibility: ({guild,userId,start,end,required}) => eligible(guild,userId,required,end,start),
   }) : null;
-  let timer, qualificationTimer, qualificationPending=false, ticking = false, lastSnapshotPruneDay = null;
+  let timer, qualificationTimer, rumbleTimer, qualificationPending=false, rumblePending=false, ticking = false, lastSnapshotPruneDay = null;
   const locks = new Map();
   async function locked(key, task) {
     const previous = locks.get(key) || Promise.resolve();
@@ -394,5 +397,10 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
     })().catch(error=>logger.error('DAILY_GIVEAWAY_QUALIFICATION_FAILED',error))
       .finally(()=>{qualificationPending=false;});
   }
-  return { guildId, commands:[command.toJSON(),reviewCommand.toJSON(),cancelCommand.toJSON(),...(giveawayQualification ? [giveawayTrackCommand.toJSON()] : [])], handle, tick, initialize, async start() { await initialize(); if (giveawayQualification) await giveawayQualification.initialize(); scheduleFixedQualification(); await tick(); timer = setInterval(tick, 30000); if(fixedResetEnabled) qualificationTimer=setInterval(scheduleFixedQualification,30000); }, stop() { clearInterval(timer); clearInterval(qualificationTimer); } };
+  function scheduleRumbleQualification() {
+    if(!rumbleQualification || rumblePending) return;
+    rumblePending=true;
+    void rumbleQualification.tick().catch(error=>logger.error('DAILY_RUMBLE_QUALIFICATION_FAILED',error)).finally(()=>{rumblePending=false;});
+  }
+  return { guildId, commands:[command.toJSON(),reviewCommand.toJSON(),cancelCommand.toJSON(),...(giveawayQualification ? [giveawayTrackCommand.toJSON()] : [])], handle, tick, initialize, async start() { await initialize(); if (giveawayQualification) await giveawayQualification.initialize(); if(rumbleQualification) await rumbleQualification.initialize(); scheduleFixedQualification(); scheduleRumbleQualification(); await tick(); timer = setInterval(tick, 30000); if(fixedResetEnabled) qualificationTimer=setInterval(scheduleFixedQualification,30000); if(rumbleQualification) rumbleTimer=setInterval(scheduleRumbleQualification,30000); }, stop() { clearInterval(timer); clearInterval(qualificationTimer); clearInterval(rumbleTimer); } };
 }
