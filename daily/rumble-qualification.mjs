@@ -1,10 +1,10 @@
 import {PermissionFlagsBits} from 'discord.js';
 import {giveawayCountWindow} from './giveaway-count-window.mjs';
 import {giveawayResetDay} from './giveaway-fixed-reset.mjs';
-import {qualifyingMembers} from './giveaway-members.mjs';
+import {qualifyingRumbleMembers} from './rumble-minutes.mjs';
 
 // A separate ledger is essential: this module never modifies Giveaway grants.
-export function createRumbleQualification({guildId,roleId,giveawayRoleId,categoryId,client,sql,now=Date.now,unverifiedRoleId=null,collect=qualifyingMembers}) {
+export function createRumbleQualification({guildId,roleId,giveawayRoleId,categoryId,client,sql,now=Date.now,unverifiedRoleId=null,collect=qualifyingRumbleMembers}) {
   const valid=id=>/^\d{17,20}$/.test(id||'');
   if(![guildId,roleId,giveawayRoleId,categoryId].every(valid) || roleId===giveawayRoleId || (unverifiedRoleId && !valid(unverifiedRoleId))) throw Error('RUMBLE_CONFIGURATION_INVALID');
   let running=false;
@@ -47,7 +47,7 @@ export function createRumbleQualification({guildId,roleId,giveawayRoleId,categor
           }
         }
       }
-      const members=await collect({guild,categoryId,start:window.start,end:Math.min(timestamp+1,window.end),threshold:6});
+      const members=await collect({guild,categoryId,start:window.start,end:Math.min(timestamp+1,window.end),threshold:5});
       for(const userId of new Set(members)) {
         if(!valid(userId)) throw Error('RUMBLE_MEMBER_ID_INVALID');
         if(now()>=window.end) break;
