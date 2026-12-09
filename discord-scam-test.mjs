@@ -1,7 +1,7 @@
 // Scope is private by default; community monitoring needs explicit configuration.
 import { createLinkChecker, splitLinks } from './discord-link-check.mjs';
 import { createChannelScope, moderatorChannel, MOD_CHANNEL } from './discord-channel-scope.mjs';
-import { isRestrictedVerifiedLink } from './discord-verified-link-policy.mjs';
+import { isRestrictedVerifiedLink, moderatorStatus } from './discord-verified-link-policy.mjs';
 const privateScope = createChannelScope();
 const FRIEND = /(?:加.{0,4}(?:好友|朋友|微信|賴|line)|add\s+(?:me|him|her|my\s+account).{0,12}friend|friend\s+request)/iu;
 const REWARD = /(?:free\s+nitro|nitro.{0,16}(?:giveaway|gift|free)|免費\s*nitro|免费\s*nitro|airdrop|giveaway|whitelist|白名單|白名单|空投|中獎|中奖|獎勵|奖励|領獎|领奖)/iu;
@@ -109,6 +109,16 @@ export function createScamTestHandler({ checkLinks = createLinkChecker(), now = 
     }
     const reason = blockedInvite ? BLOCKED_REASON : verifiedLink ? '一般成員發布連結' : lookup.reason || classifyScamTest(message, inScope);
     if (!reason || !await canAct()) return;
+    if (!blockedInvite && !verifiedLink) {
+      const moderator = await moderatorStatus(message);
+      if (moderator === true || moderator === null) {
+        if (lookup.reason || moderator === null) {
+          try { await modChannel.send({ content: `⚠️ 防詐提醒（未刪除）\n使用者帳號：${message.author.username || '無法取得帳號'}\n頻道 ID：${message.channelId}\n訊息 ID：${message.id}\n原因：${reason}${moderator === null ? '\n無法確認發文者身分，請人工檢查。' : '\nMOD／管理員訊息，請人工檢查連結分類。'}`, allowedMentions: { parse: [] } }); }
+          catch (error) { console.error('Scam test alert failed:', error.message); }
+        }
+        return;
+      }
+    }
     const kind = reason === 'Cloudflare 分類為成人內容網域' ? '成人內容' : '詐騙';
     const title = verifiedLink ? '🔗 連結限制提醒' : `⚠️ 疑似${kind}${message.channelId === MOD_CHANNEL ? '測試' : ''}提醒`;
     if (!blockedInvite && !verifiedLink) {

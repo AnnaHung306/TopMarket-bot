@@ -3,8 +3,8 @@ import { classifyScamTest, createScamTestHandler, createScamUpdateHandler } from
 import { createLinkChecker, splitLinks } from './discord-link-check.mjs';
 import { isRestrictedVerifiedLink } from './discord-verified-link-policy.mjs';
 import { PermissionFlagsBits } from 'discord.js';
-const base = { guildId: '1541304826674155550', channelId: '1572821315507855430', author: { id: '123', username: 'chienen', bot: false } };
 const verifiedMember = (ids, admin = false) => ({ roles: { cache: new Map(ids.map(id => [id, true])) }, permissions: { has: bit => admin && bit === PermissionFlagsBits.Administrator } });
+const base = { guildId: '1541304826674155550', channelId: '1572821315507855430', author: { id: '123', username: 'chienen', bot: false }, member: verifiedMember([]) };
 const verifiedMessage = { ...base, content: 'https://example.com', member: verifiedMember(['1547133122343084043']) };
 assert.deepEqual(splitLinks('**https://example.com**').hosts, ['example.com']);
 assert.equal(await isRestrictedVerifiedLink({ ...verifiedMessage, content: '**https://example.com**' }, 'trial'), true);
@@ -110,6 +110,22 @@ for (const channelId of ['1548950663008878683', '1541307245311164496']) {
   assert.match(communityAlert.content, /已刪除訊息/);
 }
 let deleted = false, alert;
+const announcement = '新卡包賞金活動開跑了。\n懸賞：Ace，卡包裡的王牌。\n在 Discord 上最先確認抽到的人可獲得 $500。\n先抽，再來領獎。\nhttps://www.top.market/packs/15\nhttps://x.com/Topmarket/status/2130276592228368874?a=uPJX_fuXWsMbDz2PYmo&s=20';
+for (const member of [verifiedMember(['1571738627460038736']), verifiedMember([], true)]) {
+  let removed = false, notices = [];
+  const message = { ...base, member, channelId:'1548950663008878683', content:announcement, delete:async()=>{removed=true;} };
+  const opts = {inScope:()=>true, getModChannel:async()=>({send:async value=>notices.push(value)}), checkLinks:async()=>({reason:null,unavailable:false})};
+  await createScamTestHandler(opts)(message);
+  assert.equal(removed,false,'MOD and admin normal announcements must remain');
+  await createScamTestHandler({...opts,checkLinks:async()=>({reason:'Cloudflare 分類為疑似惡意網域',unavailable:false})})(message);
+  assert.equal(removed,false,'MOD and admin classified links require review, not deletion');
+  assert.match(notices.at(-1).content,/未刪除/);
+  await createScamTestHandler(opts)({...message,content:'http://discord.gg/complaint'});
+  assert.equal(removed,true,'explicit blocked invite remains blocked for MOD and admin');
+}
+let unknownDeleted=false, unknownNotices=[];
+await createScamTestHandler({inScope:()=>true,getModChannel:async()=>({send:async value=>unknownNotices.push(value)}),checkLinks:async()=>({reason:null,unavailable:false})})({...base,member:null,guild:{members:{fetch:async()=>{throw Error('offline');}}},content:announcement,delete:async()=>{unknownDeleted=true;}});
+assert.equal(unknownDeleted,false); assert.match(unknownNotices[0].content,/無法確認發文者身分/);
 await createScamTestHandler()({ ...base, content: positives[0], delete: async () => { deleted = true; }, channel: { send: async value => { alert = value; } } });
 assert.ok(deleted); assert.match(alert.content, /疑似詐騙/); assert.match(alert.content, /已刪除/); assert.deepEqual(alert.allowedMentions, { parse: [] });
 assert.match(alert.content, /使用者帳號：chienen/); assert.doesNotMatch(alert.content, /使用者 ID/);
