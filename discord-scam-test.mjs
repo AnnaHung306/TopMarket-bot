@@ -89,8 +89,7 @@ export function createScamTestHandler({ checkLinks = createLinkChecker(), now = 
     if ((!blockedInvite && !verifiedLink && (targetOnly || !eligibleMessage(message, inScope))) || !await canAct()) return;
     let result;
     if (blockedInvite || verifiedLink) {
-      result = message.channelId === MOD_CHANNEL ? '已刪除測試訊息' : '已刪除訊息';
-      try { await message.delete(); }
+      try { await message.delete(); result = message.channelId === MOD_CHANNEL ? '已刪除原始測試訊息（此提醒會保留）' : '已刪除原始訊息（此提醒會保留）'; }
       catch (error) { console.error('Blocked invite deletion failed:', error.code ?? error.message); result = '刪除失敗（訊息可能已刪除或權限不足）'; }
     }
     let modChannel;
@@ -112,24 +111,22 @@ export function createScamTestHandler({ checkLinks = createLinkChecker(), now = 
     if (!blockedInvite && !verifiedLink) {
       const moderator = await moderatorStatus(message);
       if (moderator === true || moderator === null) {
-        if (lookup.reason || moderator === null) {
-          try { await modChannel.send({ content: `⚠️ 防詐提醒（未刪除）\n使用者帳號：${message.author.username || '無法取得帳號'}\n頻道 ID：${message.channelId}\n訊息 ID：${message.id}\n原因：${reason}${moderator === null ? '\n無法確認發文者身分，請人工檢查。' : '\nMOD／管理員訊息，請人工檢查連結分類。'}`, allowedMentions: { parse: [] } }); }
-          catch (error) { console.error('Scam test alert failed:', error.message); }
-        }
+        const outcome = moderator === true ? '偵測到敏感訊息，由mod發送因此保留' : '無法確認發文者身分，訊息保留，請人工檢查';
+        try { await modChannel.send({ content: `⚠️ 防詐提醒（未刪除）\n使用者帳號：${message.author.username || '無法取得帳號'}\n頻道 ID：${message.channelId}\n訊息 ID：${message.id}\n原因：${reason}\n結果：${outcome}`, allowedMentions: { parse: [] } }); }
+        catch (error) { console.error('Scam test alert failed:', error.message); }
         return;
       }
     }
     const kind = reason === 'Cloudflare 分類為成人內容網域' ? '成人內容' : '詐騙';
     const title = verifiedLink ? '🔗 連結限制提醒' : `⚠️ 疑似${kind}${message.channelId === MOD_CHANNEL ? '測試' : ''}提醒`;
     if (!blockedInvite && !verifiedLink) {
-      result = message.channelId === MOD_CHANNEL ? '已刪除測試訊息' : '已刪除訊息';
-      try { await message.delete(); }
+      try { await message.delete(); result = message.channelId === MOD_CHANNEL ? '已刪除原始測試訊息（此提醒會保留）' : '已刪除原始訊息（此提醒會保留）'; }
       catch { result = '刪除失敗（訊息可能已刪除或權限不足）'; }
     }
     if (!await canAct()) return;
     try {
       await modChannel.send({
-        content: `${title}\n使用者帳號：${message.author.username || '無法取得帳號'}${message.channelId === MOD_CHANNEL ? '' : `\n頻道 ID：${message.channelId}\n訊息 ID：${message.id}`}\n原因：${reason}\n結果：${result}\n請由 Mod 人工確認；分類可能有誤。`,
+        content: `${title}\n使用者帳號：${message.author.username || '無法取得帳號'}${message.channelId === MOD_CHANNEL ? '' : `\n頻道 ID：${message.channelId}`}\n原始訊息 ID：${message.id}\n原因：${reason}\n結果：${result}\n請由 Mod 人工確認；分類可能有誤。`,
         allowedMentions: { parse: [] },
       });
     } catch (error) { console.error('Scam test alert failed:', error.message); }

@@ -4,7 +4,7 @@ import { createLinkChecker, splitLinks } from './discord-link-check.mjs';
 import { isRestrictedVerifiedLink } from './discord-verified-link-policy.mjs';
 import { PermissionFlagsBits } from 'discord.js';
 const verifiedMember = (ids, admin = false) => ({ roles: { cache: new Map(ids.map(id => [id, true])) }, permissions: { has: bit => admin && bit === PermissionFlagsBits.Administrator } });
-const base = { guildId: '1541304826674155550', channelId: '1572821315507855430', author: { id: '123', username: 'chienen', bot: false }, member: verifiedMember([]) };
+const base = { id: '1580079908476944384', guildId: '1541304826674155550', channelId: '1572821315507855430', author: { id: '123', username: 'chienen', bot: false }, member: verifiedMember([]) };
 const verifiedMessage = { ...base, content: 'https://example.com', member: verifiedMember(['1547133122343084043']) };
 assert.deepEqual(splitLinks('**https://example.com**').hosts, ['example.com']);
 assert.equal(await isRestrictedVerifiedLink({ ...verifiedMessage, content: '**https://example.com**' }, 'trial'), true);
@@ -101,13 +101,13 @@ for (const channelId of ['1548950663008878683', '1541307245311164496']) {
     ...base, channelId, content: 'http://discord.gg/complaint', delete: async () => { communityDeleted = true; },
   });
   assert.ok(communityDeleted);
-  assert.match(communityAlert.content, /已刪除訊息/);
+  assert.match(communityAlert.content, /已刪除原始訊息/);
   communityDeleted = false; communityAlert = null;
   await createScamUpdateHandler({ inScope: () => true, getModChannel: async () => ({ send: async value => { communityAlert = value; } }) })({ content: 'before' }, {
     ...base, channelId, content: positives[0], delete: async () => { communityDeleted = true; },
   });
   assert.ok(communityDeleted, 'edited obfuscated invite should be deleted in monitored channel');
-  assert.match(communityAlert.content, /已刪除訊息/);
+  assert.match(communityAlert.content, /已刪除原始訊息/);
 }
 let deleted = false, alert;
 const announcement = '新卡包賞金活動開跑了。\n懸賞：Ace，卡包裡的王牌。\n在 Discord 上最先確認抽到的人可獲得 $500。\n先抽，再來領獎。\nhttps://www.top.market/packs/15\nhttps://x.com/Topmarket/status/2130276592228368874?a=uPJX_fuXWsMbDz2PYmo&s=20';
@@ -117,6 +117,7 @@ for (const member of [verifiedMember(['1571738627460038736']), verifiedMember([]
   const opts = {inScope:()=>true, getModChannel:async()=>({send:async value=>notices.push(value)}), checkLinks:async()=>({reason:null,unavailable:false})};
   await createScamTestHandler(opts)(message);
   assert.equal(removed,false,'MOD and admin normal announcements must remain');
+  assert.match(notices.at(-1).content,/結果：偵測到敏感訊息，由mod發送因此保留/);
   await createScamTestHandler({...opts,checkLinks:async()=>({reason:'Cloudflare 分類為疑似惡意網域',unavailable:false})})(message);
   assert.equal(removed,false,'MOD and admin classified links require review, not deletion');
   assert.match(notices.at(-1).content,/未刪除/);
@@ -136,7 +137,8 @@ await createScamTestHandler({ checkLinks: async () => { throw Error('must not lo
 assert.ok(deleted); assert.match(alert.content, /攔截指定的不安全邀請連結/); assert.match(alert.content, /已刪除/);
 deleted = false; alert = null;
 await createScamTestHandler({ checkLinks: async () => { throw Error('blocked invite should skip DNS'); } })({ ...base, content: 'Submit below >http://discord.gg/complaint>', delete: async () => { deleted = true; }, channel: { send: async value => { alert = value; } } });
-assert.ok(deleted); assert.match(alert.content, /攔截指定的不安全邀請連結/); assert.match(alert.content, /已刪除測試訊息/);
+assert.ok(deleted); assert.match(alert.content, /攔截指定的不安全邀請連結/); assert.match(alert.content, /已刪除原始測試訊息（此提醒會保留）/u);
+assert.match(alert.content, /原始訊息 ID：1580079908476944384/);
 for (const extra of [{ author: { id: '321', bot: true } }, { webhookId: '123' }]) {
   deleted = false;
   await createScamTestHandler()({ ...base, ...extra, content: 'http://discordapp.com/invite/complaint', delete: async () => { deleted = true; }, channel: { send: async () => {} } });
