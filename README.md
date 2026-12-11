@@ -103,7 +103,21 @@ Production Giveaway role grants use `daily_giveaway_member_role_grants`; the old
 
 # 社群聊天室回覆與審核（預設僅私人頻道）
 
-`discord-trial-runner.mjs` 的關鍵字回覆、疑似刷頻及詐騙偵測預設只處理私人 `#mod-only`。`DISCORD_COMMUNITY_MODERATION_ENABLED=true` 且台灣時間 2026-11-23 09:00 起，才額外處理 `#general-chat` 與 `#chinese`；其他頻道不在範圍。設定預設為 false，推送或部署程式本身不會開放一般頻道。
+`discord-trial-runner.mjs` 的關鍵字回覆、疑似刷頻及詐騙偵測預設只處理私人 `#mod-only`。`DISCORD_COMMUNITY_MODERATION_ENABLED=true` 且台灣時間 2026-11-23 09:00 起，關鍵字回覆及疑似刷頻額外處理 `#general-chat` 與 `#chinese`；詐騙偵測另納入 `#🔝x-giveaway`（`1579429758008033321`），含新訊息及事後編輯的連結檢查。`#🔝x-giveaway` 不啟用關鍵字或刷頻回覆，也不變更既有一般成員連結限制的適用頻道。其他頻道不在範圍。設定預設為 false，推送或部署程式本身不會開放一般頻道。
+
+Bot 在三個詐騙監控頻道需要「檢視頻道」、「讀取訊息歷史」及「管理訊息」，通知仍固定送到 `#mod-only`；啟動紀錄會逐頻道列出這三項權限。離線驗證使用 `node scam-channel-scope-test.mjs`，不會登入 Discord 或發送真實訊息。
+
+## 2026-12-07 三聊天室 48 小時統計
+
+`DISCORD_48H_ACTIVITY_ENABLED=true` 只啟用一次性活動收尾：台灣時間 2026-12-09 20:00 關閉 `#🔝x-giveaway` 一般成員的發言與討論串發言／建立權限，保留檢視及歷史訊息；MOD 等既有工作人員的寫入能力保留，防詐繼續執行。Bot 需要在該頻道具有「管理權限」。到期權限會經重新讀取驗證，失敗必須列為未完成。
+
+統計區間固定為 2026-12-07 20:00（含）至 2026-12-09 20:00（不含），三個來源分別為 `general-chat`、`chinese`、`x-giveaway`。程式在截止時完成一次歷史分頁讀取，以訊息 ID 計次、使用者 ID 去重，排除 Bot、Webhook、系統訊息及子討論串；圖片／貼圖訊息依訊息 ID 各算一則。已刪除的訊息無法回溯。這不是即時榜單，不持續監聽或輪詢活動訊息；晚啟動也只讀截止前的固定區間。
+
+結果、來源訊息／使用者 ID 與到期權限驗證結果保存在獨立 PostgreSQL 表 `discord_timed_activity_archives`，不受原資格快照的三日清理影響，也不寫入 giveaway／rumble eligible 的欄位。成功寫入後會重新讀回，才記錄不含個別使用者資料的 `TIMED_ACTIVITY_ARCHIVED` JSON 摘要。缺權限／分頁不完整時，該列標記失敗並保留空值，不會假裝是零。
+
+完成後沒有後續抓取排程；重啟會讀取已封存結果，不重抓訊息。交付排程應先匯出這筆封存資料的三列靜態表、CSV 與 JSON，確認保存後將 `DISCORD_48H_ACTIVITY_ENABLED=false` 並驗證 `TIMED_ACTIVITY_DISABLED`。這會恢復原服務運作模式，原有資格計算與永久防詐保持運作，不需刪除封存表。
+
+離線驗證：`node timed-activity-test.mjs`。真實 PostgreSQL 保存驗證使用隔離本機資料庫 `timed_activity_test` 與 `TIMED_ACTIVITY_TEST_DATABASE_URL` 執行 `node timed-activity-postgres-test.mjs`；該測試拒絕連到其他主機或資料庫。
 
 疑似刷頻與詐騙的 MOD 通知固定送往 `#mod-only`；刷頻警告會在來源頻道回覆使用者，不自動刪訊息或取消資格。詐騙偵測若無法確認 MOD 頻道可接收訊息，停止處理該訊息並記錄錯誤；分類查詢無法完成時，會提醒 MOD 人工檢查，未查到不代表安全。詐騙分類可能有誤，MOD 應核對。
 

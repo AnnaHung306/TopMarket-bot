@@ -1,7 +1,7 @@
 // Scope is private by default; community monitoring needs explicit configuration.
 import { createLinkChecker, splitLinks } from './discord-link-check.mjs';
 import { createChannelScope, moderatorChannel, MOD_CHANNEL } from './discord-channel-scope.mjs';
-import { isRestrictedVerifiedLink } from './discord-verified-link-policy.mjs';
+import { isRestrictedVerifiedLink, moderatorStatus } from './discord-verified-link-policy.mjs';
 const privateScope = createChannelScope();
 const FRIEND = /(?:加.{0,4}(?:好友|朋友|微信|賴|line)|add\s+(?:me|him|her|my\s+account).{0,12}friend|friend\s+request)/iu;
 const REWARD = /(?:free\s+nitro|nitro.{0,16}(?:giveaway|gift|free)|免費\s*nitro|免费\s*nitro|airdrop|giveaway|whitelist|白名單|白名单|空投|中獎|中奖|獎勵|奖励|領獎|领奖)/iu;
@@ -89,8 +89,7 @@ export function createScamTestHandler({ checkLinks = createLinkChecker(), now = 
     if ((!blockedInvite && !verifiedLink && (targetOnly || !eligibleMessage(message, inScope))) || !await canAct()) return;
     let result;
     if (blockedInvite || verifiedLink) {
-      result = message.channelId === MOD_CHANNEL ? '已刪除測試訊息' : '已刪除訊息';
-      try { await message.delete(); }
+      try { await message.delete(); result = message.channelId === MOD_CHANNEL ? '已刪除原始測試訊息（此提醒會保留）' : '已刪除原始訊息（此提醒會保留）'; }
       catch (error) { console.error('Blocked invite deletion failed:', error.code ?? error.message); result = '刪除失敗（訊息可能已刪除或權限不足）'; }
     }
     let modChannel;
@@ -109,17 +108,25 @@ export function createScamTestHandler({ checkLinks = createLinkChecker(), now = 
     }
     const reason = blockedInvite ? BLOCKED_REASON : verifiedLink ? '一般成員發布連結' : lookup.reason || classifyScamTest(message, inScope);
     if (!reason || !await canAct()) return;
+    if (!blockedInvite && !verifiedLink) {
+      const moderator = await moderatorStatus(message);
+      if (moderator === true || moderator === null) {
+        const outcome = moderator === true ? '偵測到敏感訊息，由mod發送因此保留' : '無法確認發文者身分，訊息保留，請人工檢查';
+        try { await modChannel.send({ content: `⚠️ 防詐提醒（未刪除）\n使用者帳號：${message.author.username || '無法取得帳號'}\n頻道 ID：${message.channelId}\n訊息 ID：${message.id}\n原因：${reason}\n結果：${outcome}`, allowedMentions: { parse: [] } }); }
+        catch (error) { console.error('Scam test alert failed:', error.message); }
+        return;
+      }
+    }
     const kind = reason === 'Cloudflare 分類為成人內容網域' ? '成人內容' : '詐騙';
     const title = verifiedLink ? '🔗 連結限制提醒' : `⚠️ 疑似${kind}${message.channelId === MOD_CHANNEL ? '測試' : ''}提醒`;
     if (!blockedInvite && !verifiedLink) {
-      result = message.channelId === MOD_CHANNEL ? '已刪除測試訊息' : '已刪除訊息';
-      try { await message.delete(); }
+      try { await message.delete(); result = message.channelId === MOD_CHANNEL ? '已刪除原始測試訊息（此提醒會保留）' : '已刪除原始訊息（此提醒會保留）'; }
       catch { result = '刪除失敗（訊息可能已刪除或權限不足）'; }
     }
     if (!await canAct()) return;
     try {
       await modChannel.send({
-        content: `${title}\n使用者帳號：${message.author.username || '無法取得帳號'}${message.channelId === MOD_CHANNEL ? '' : `\n頻道 ID：${message.channelId}\n訊息 ID：${message.id}`}\n原因：${reason}\n結果：${result}\n請由 Mod 人工確認；分類可能有誤。`,
+        content: `${title}\n使用者帳號：${message.author.username || '無法取得帳號'}${message.channelId === MOD_CHANNEL ? '' : `\n頻道 ID：${message.channelId}`}\n原始訊息 ID：${message.id}\n原因：${reason}\n結果：${result}\n請由 Mod 人工確認；分類可能有誤。`,
         allowedMentions: { parse: [] },
       });
     } catch (error) { console.error('Scam test alert failed:', error.message); }
