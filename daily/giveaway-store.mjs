@@ -5,6 +5,7 @@ import {dateKey,eventTimes,isActivityDay,midnight} from './time.mjs';
 // entry/cancellation against freeze, including across bot instances.
 export async function initializeGiveawayStore(sql) {
   await sql`CREATE TABLE IF NOT EXISTS daily_owned_giveaways (day text PRIMARY KEY, seed text NOT NULL, commitment text NOT NULL, message_id text, state text NOT NULL DEFAULT 'open', result jsonb, result_message_id text, button_disabled boolean NOT NULL DEFAULT false, mod_message_id text, created_at timestamptz NOT NULL DEFAULT now())`;
+  await sql`ALTER TABLE daily_owned_giveaways ADD COLUMN IF NOT EXISTS announcement_id text`;
   await sql`CREATE TABLE IF NOT EXISTS daily_owned_giveaway_entries (day text NOT NULL REFERENCES daily_owned_giveaways(day), user_id text NOT NULL, entered_at timestamptz, cancelled_by text, cancelled_at timestamptz, PRIMARY KEY(day,user_id))`;
 }
 // Only remove fully reported, completed draws older than 31 Taiwan calendar

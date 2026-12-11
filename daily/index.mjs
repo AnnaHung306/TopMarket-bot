@@ -14,6 +14,7 @@ import { recordCancellation, removeGiveawayRole } from './moderation-cancellatio
 import { quizParticipantIncidents, giveawayParticipantIncidents, reviewPages } from './participant-review.mjs';
 import { assertActivityChannelPolicy } from './channel-policy.mjs';
 import { assertUnverifiedCannotView } from './verified-audience.mjs';
+import { singleFlight } from './single-flight.mjs';
 import { createOwnedGiveaway,ownedListCommand } from './giveaway-owned.mjs';
 import { cancelOwnedGiveaway,pruneOwnedGiveaways } from './giveaway-store.mjs';
 import { submitQuizAnswer } from './quiz-store.mjs';
@@ -51,7 +52,9 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
   for (const id of groupChannelIds) ids('DAILY_GROUP_CHANNEL_IDS', id);
   const moderatorRoleId = ids('DAILY_MODERATOR_ROLE_ID', env.DAILY_MODERATOR_ROLE_ID);
   const botRoleId = ids('DAILY_BOT_ROLE_ID', env.DAILY_BOT_ROLE_ID);
-  const giveawayBoatId = ids('DAILY_GIVEAWAY_BOAT_ID', env.DAILY_GIVEAWAY_BOAT_ID);
+  const ownedStartDay=env.DAILY_OWNED_GIVEAWAY_START_DAY || null;
+  const giveawayBoatId=env.DAILY_GIVEAWAY_BOAT_ID ? ids('DAILY_GIVEAWAY_BOAT_ID',env.DAILY_GIVEAWAY_BOAT_ID) : null;
+  if(!giveawayBoatId && !ownedStartDay) throw Error('DAILY_GIVEAWAY_BOAT_ID must be a Discord ID');
   const publicEnabled = env.DAILY_PUBLIC_ACTIVITY_ENABLED === 'true';
   const unverifiedRoleId = publicEnabled ? ids('DAILY_UNVERIFIED_ROLE_ID',env.DAILY_UNVERIFIED_ROLE_ID) : null;
   const verifiedRoleId = publicEnabled && env.DAILY_VERIFIED_ROLE_ID ? ids('DAILY_VERIFIED_ROLE_ID',env.DAILY_VERIFIED_ROLE_ID) : null;
@@ -59,18 +62,18 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
   const snapshotsEnabled = env.DAILY_SNAPSHOT_ENABLED === 'true';
   const memberGiveawayEnabled = env.DAILY_GIVEAWAY_ENABLED === 'true';
   const fixedResetEnabled = memberGiveawayEnabled && Boolean(env.DAILY_GIVEAWAY_PERSIST_SAFE_START_DAY);
-  const ownedStartDay=env.DAILY_OWNED_GIVEAWAY_START_DAY || null;
   const ownedGiveaway=ownedStartDay ? createOwnedGiveaway({sql,incidentSql,guildId,channelId,modChannelId,moderatorRoleId,unverifiedRoleId,enabledFrom:ownedStartDay,eligible,preflight:guildAndChannel,send,canOpen:()=>!publicEnabled || (fixedResetEnabled && env.DAILY_OWNED_GIVEAWAY_TRANSITION_CONFIRMED_DAY===ownedStartDay),now,logger}) : null;
   if (memberGiveawayEnabled && env.DAILY_GIVEAWAY_TEST_ENABLED === 'true') throw Error('DAILY_GIVEAWAY_MODES_CONFLICT');
   if (publicEnabled && env.DAILY_GIVEAWAY_TEST_ENABLED === 'true') throw Error('DAILY_PUBLIC_TEST_CONFIGURATION_INVALID');
   const giveawayQualification = memberGiveawayEnabled ? createMemberGiveawayQualification({
-    guildId,roleId:env.DAILY_GIVEAWAY_ROLE_ID,boatId:giveawayBoatId,channelId,categoryId:groupCategoryId,client,sql,now,onlyChannelId:privateTestChannelId,unverifiedRoleId,fixedResetFrom:env.DAILY_GIVEAWAY_PERSIST_SAFE_START_DAY,ownedFrom:ownedStartDay,transitionConfirmed:env.DAILY_OWNED_GIVEAWAY_TRANSITION_CONFIRMED_DAY,
+    guildId,roleId:env.DAILY_GIVEAWAY_ROLE_ID,boatId:giveawayBoatId,channelId,categoryId:groupCategoryId,client,sql,now,onlyChannelId:privateTestChannelId,unverifiedRoleId,fixedResetFrom:env.DAILY_GIVEAWAY_PERSIST_SAFE_START_DAY,ownedFrom:ownedStartDay,transitionConfirmed:env.DAILY_OWNED_GIVEAWAY_TRANSITION_CONFIRMED_DAY,databaseUrl:env.DATABASE_URL,
   }) : env.DAILY_GIVEAWAY_TEST_ENABLED === 'true' ? createGiveawayQualification({
     guildId, roleId: env.DAILY_GIVEAWAY_ROLE_ID, testerId: env.DAILY_GIVEAWAY_TEST_USER_ID, boatId:giveawayBoatId, testChannelId:modChannelId,
     channelIds: groupChannelIds, categoryId: groupCategoryId, client, sql, now,
     checkEligibility: ({guild,userId,start,end,required}) => eligible(guild,userId,required,end,start),
   }) : null;
   let timer, qualificationTimer, qualificationPending=false, ticking = false, lastSnapshotPruneDay = null, lastGiveawayPruneDay = null, lastGiveawayBlockedNotice = 0;
+  const checkAudience=singleFlight(assertUnverifiedCannotView);
   const locks = new Map();
   async function locked(key, task) {
     const previous = locks.get(key) || Promise.resolve();
@@ -110,7 +113,7 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
     if (!channel.permissionsFor(guild.members.me)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory])) throw Error('DAILY_CHANNEL_PERMISSIONS_MISSING');
     if (publicEnabled) await guild.roles.fetch();
     assertActivityChannelPolicy({guild,channel,modChannel,moderatorRoleId,botRoleId,botId:client.user.id,boatId:giveawayBoatId,publicEnabled,unverifiedRoleId,verifiedRoleId,testUserId:privateTestChannelId && giveawayQualification ? env.DAILY_GIVEAWAY_TEST_USER_ID : null});
-    if (verifiedRoleId) await assertUnverifiedCannotView({guild,channel,unverifiedRoleId,verifiedRoleId});
+    if (verifiedRoleId) await checkAudience({guild,channel,unverifiedRoleId,verifiedRoleId});
     return { guild, channel, modChannel };
   }
   // Reconstruct counts from the actual message history at admission, so reconnects
@@ -456,11 +459,16 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
       await locked('giveaway:qualification',()=>giveawayQualification.tick());
     })().catch(async error=>{
       logger.error('DAILY_GIVEAWAY_QUALIFICATION_FAILED',error);
-      if(error.message==='DAILY_GIVEAWAY_PRIOR_DRAW_UNCONFIRMED' && now()-lastGiveawayBlockedNotice>=3600000) {
+      if((['DAILY_GIVEAWAY_PRIOR_DRAW_UNCONFIRMED','DAILY_GIVEAWAY_RESET_NEEDS_REVIEW','DAILY_GIVEAWAY_RESET_ACTION_UNCERTAIN','DAILY_GIVEAWAY_RESET_LOCK_LOST','DAILY_GIVEAWAY_RESET_OWNERSHIP_LOST','DAILY_GIVEAWAY_RESET_LOCK_CONFIG_INVALID','DAILY_GIVEAWAY_RESET_DAY_CHANGED'].includes(error.message) || error.message.startsWith('DAILY_MEMBER_SCAN_INCOMPLETE')) && now()-lastGiveawayBlockedNotice>=3600000) {
         try {
           const guild=await client.guilds.fetch(guildId);
           const modChannel=await guild.channels.fetch(modChannelId);
-          await modChannel.send({content:`<@&${moderatorRoleId}> 無法確認前一場 Giveaway 已開獎；暫停收回舊資格和發放新資格，請核對並登記場次。`,allowedMentions:{roles:[moderatorRoleId]}});
+          const detail=['DAILY_GIVEAWAY_RESET_NEEDS_REVIEW','DAILY_GIVEAWAY_RESET_ACTION_UNCERTAIN','DAILY_GIVEAWAY_RESET_LOCK_LOST','DAILY_GIVEAWAY_RESET_OWNERSHIP_LOST','DAILY_GIVEAWAY_RESET_LOCK_CONFIG_INVALID','DAILY_GIVEAWAY_RESET_DAY_CHANGED'].includes(error.message)
+            ? 'Giveaway 資格身分組重置未完成，可能曾在重置途中重啟；已暫停發放新資格，請檢查日誌及尚未完成的 Discord 請求，再由技術人員核對處理。'
+            : error.message.startsWith('DAILY_MEMBER_SCAN_INCOMPLETE')
+              ? '伺服器成員清單核對未完成，活動與資格處理可能暫停；請檢查成員掃描日誌。'
+              : '無法確認前一場 Giveaway 已開獎；暫停收回舊資格和發放新資格，請核對並登記場次。';
+          await modChannel.send({content:`<@&${moderatorRoleId}> ${detail}`,allowedMentions:{roles:[moderatorRoleId]}});
           lastGiveawayBlockedNotice=now();
         } catch(noticeError) { logger.error('DAILY_GIVEAWAY_BLOCK_NOTICE_FAILED',noticeError); }
       }

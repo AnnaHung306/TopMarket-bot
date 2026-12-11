@@ -1,6 +1,7 @@
 import {ActionRowBuilder,ButtonBuilder,ButtonStyle,EmbedBuilder,MessageFlags,SlashCommandBuilder} from 'discord.js';
 import {eventTimes,isActivityDay,dateKey} from './time.mjs';
 import {initializeGiveawayStore,prepareGiveaway,enterGiveaway,freezeAndDrawGiveaway} from './giveaway-store.mjs';
+import {activityRules} from './activity-rules.mjs';
 
 const DAY=86400000;
 const snowflake=/^\d{17,20}$/;
@@ -21,6 +22,10 @@ export function createOwnedGiveaway({sql,incidentSql=sql,guildId,channelId,modCh
     let event=await prepareGiveaway(sql,day);
     if(event.state!=='open' || event.message_id) return;
     if(now()>=endTime(day)) throw Error('GIVEAWAY_OPEN_WINDOW_ENDED');
+    if(!event.announcement_id) {
+      const announcement=await send(channel,{content:`🎉 **Giveaway 抽獎**\n\n${activityRules(day,'giveaway')}`},`owned-rules:${day}`);
+      await sql`UPDATE daily_owned_giveaways SET announcement_id=${announcement.id} WHERE day=${day} AND announcement_id IS NULL AND state='open'`;
+    }
     const embed=new EmbedBuilder().setColor(0xf7a723).setDescription(content(day,event.commitment));
     const msg=await send(channel,{content:`🎉 **GIVEAWAY** 🎉\n${day}`,embeds:[embed],components:button(day)},`owned-open:${day}`);
     await sql`UPDATE daily_owned_giveaways SET message_id=${msg.id} WHERE day=${day} AND message_id IS NULL AND state='open'`;
@@ -109,7 +114,13 @@ export function createOwnedGiveaway({sql,incidentSql=sql,guildId,channelId,modCh
       member=await interaction.guild.members.fetch({user:interaction.user.id,force:true});
       if(!member.roles?.cache || member.user?.bot || (unverifiedRoleId && member.roles.cache.has(unverifiedRoleId))) {await interaction.editReply('目前無法參加，請先完成伺服器驗證。');return true;}
       const result=await enterGiveaway(sql,{day,userId:interaction.user.id,messageId:interaction.message.id});
-      await interaction.editReply(result.entered?'報名成功！每人本場可參加一次。':'已報名、資格已取消或活動已截止；如有疑問請聯絡 MOD。');
+      if(result.entered) {await interaction.editReply('報名成功！每人本場可參加一次。');return true;}
+      // A fresh statement reads a concurrent cancellation or prior entry
+      // after the write has finished, instead of guessing from a stale view.
+      const [entry]=await sql`SELECT entered_at,cancelled_by FROM daily_owned_giveaway_entries WHERE day=${day} AND user_id=${interaction.user.id}`;
+      if(entry?.cancelled_by) await interaction.editReply('本場參賽資格已被取消，請聯絡 MOD。');
+      else if(entry?.entered_at) await interaction.editReply('你已成功報名本場抽獎，不需要再次報名。');
+      else await interaction.editReply('目前未能完成報名，活動可能已截止；請聯絡 MOD 確認。');
     } catch(error) {console.error('OWNED_GIVEAWAY_ENTRY_FAILED',error);await interaction.editReply('目前無法驗證資格，請稍後重試或聯絡 MOD。');}
     return true;
   }

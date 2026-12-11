@@ -21,6 +21,8 @@ const sql=async(parts,...values)=>{
 };
 sql.transaction=async queries=>Promise.all(queries);
 const env={DAILY_GUILD_ID:guildId,DAILY_CHANNEL_ID:channelId,DAILY_MOD_CHANNEL_ID:modId,DAILY_GROUP_CATEGORY_ID:category,DAILY_MODERATOR_ROLE_ID:role,DAILY_BOT_ROLE_ID:botRole,DAILY_GIVEAWAY_BOAT_ID:boat};
+assert.doesNotThrow(()=>createDailyModule({client:{},sql,env:{...env,DAILY_GIVEAWAY_BOAT_ID:'',DAILY_OWNED_GIVEAWAY_START_DAY:'2026-12-14'},now:()=>time}),'owned giveaway does not require external bot configuration');
+assert.throws(()=>createDailyModule({client:{},sql,env:{...env,DAILY_GIVEAWAY_BOAT_ID:''},now:()=>time}),/DAILY_GIVEAWAY_BOAT_ID/,'legacy mode still requires the Boat identity');
 const daily=createDailyModule({client:{},sql,env,now:()=>time,logger:{error:(...args)=>{throw Error(String(args));}}});
 assert.equal(daily.commands.find(command=>command.name==='dailyquiz').default_member_permissions,'0');
 for (const rejected of [
@@ -109,12 +111,12 @@ const verifiedRoleObj={permissions:{has:()=>false}};
 const auditedMember={id:'10000000000000015',roles:{cache:new Map([[unverified,true]])}};
 let auditedMemberCanView=false, audits=0;
 const verifiedActivity={...activityChannel,permissionOverwrites:{cache:new Map([[guildId,ow(guildId,false,true)],[unverified,ow(unverified,false,true)],[verifiedId,ow(verifiedId,true)]])},permissionsFor:viewer=>({has:()=>viewer===unverifiedRole ? false : viewer===auditedMember ? auditedMemberCanView : true})};
-const checkedGuild={...publicGuild,memberCount:1,roles:{cache:new Map([[unverified,unverifiedRole],[verifiedId,verifiedRoleObj]]),fetch:async()=>new Map([[unverified,unverifiedRole],[verifiedId,verifiedRoleObj]])},members:{me:{},fetch:async()=>({roles:{cache:new Map()}}),list:async()=>{audits++;return new Collection([[auditedMember.id,auditedMember]]);}},channels:{fetch:async id=>id===channelId?verifiedActivity:id===modId?moderatorChannel:new Collection([['chat',chat]])}};
+const checkedGuild={...publicGuild,memberCount:1,roles:{cache:new Map([[unverified,unverifiedRole],[verifiedId,verifiedRoleObj]]),fetch:async()=>new Map([[unverified,unverifiedRole],[verifiedId,verifiedRoleObj]])},members:{me:{},fetch:async()=>({roles:{cache:new Map()}}),list:async({after})=>{if(after)return new Collection();audits++;return new Collection([[auditedMember.id,auditedMember]]);}},channels:{fetch:async id=>id===channelId?verifiedActivity:id===modId?moderatorChannel:new Collection([['chat',chat]])}};
 const checkedDaily=createDailyModule({client:{user:{id:botId},guilds:{fetch:async()=>checkedGuild}},sql,env:{...env,DAILY_PUBLIC_ACTIVITY_ENABLED:'true',DAILY_UNVERIFIED_ROLE_ID:unverified,DAILY_VERIFIED_ROLE_ID:verifiedId},now:()=>time,logger:{error:()=>{}}});
 time=start+60000; count=10; stored=undefined; disqualified=false;
 let checked=interaction(`daily:quiz:${day}:join`); checked.guild=checkedGuild;
 await checkedDaily.handle(checked);
-assert.equal(audits,1);
+assert.equal(audits,2);
 assert.match(checked.calls.at(-1)[1].content,/選項一/);
 auditedMemberCanView=true;
 checked=interaction(`daily:quiz:${day}:join`); checked.guild=checkedGuild;

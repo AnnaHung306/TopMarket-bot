@@ -6,6 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {giveawayCountWindow} from './giveaway-count-window.mjs';
 import {resetFixedGiveawayRole} from './giveaway-fixed-reset.mjs';
 import {grantQualifiedAddOnly} from './giveaway-add-only.mjs';
+import {withGiveawayResetLock} from './giveaway-reset-lock.mjs';
 
 const DAY=86_400_000;
 const idPattern=/^\d{17,20}$/;
@@ -27,8 +28,8 @@ export async function qualifyingMembers({guild,categoryId,start,end,threshold=20
 
 // Disabled unless explicitly configured. Rollover only touches recorded grants
 // after each registered old draw is confirmed; no member enumeration intent.
-export function createMemberGiveawayQualification({guildId,roleId,boatId,channelId,categoryId,client,sql,now=Date.now,onlyChannelId=null,unverifiedRoleId=null,collect=qualifyingMembers,fixedResetFrom=process.env.DAILY_GIVEAWAY_PERSIST_SAFE_START_DAY,ownedFrom=null,transitionConfirmed=null}) {
-  if (![guildId,roleId,boatId,channelId,categoryId].every(v=>idPattern.test(v||'')) || (unverifiedRoleId && !idPattern.test(unverifiedRoleId))) throw Error('DAILY_GIVEAWAY_CONFIGURATION_INVALID');
+export function createMemberGiveawayQualification({guildId,roleId,boatId,channelId,categoryId,client,sql,now=Date.now,onlyChannelId=null,unverifiedRoleId=null,collect=qualifyingMembers,fixedResetFrom=process.env.DAILY_GIVEAWAY_PERSIST_SAFE_START_DAY,ownedFrom=null,transitionConfirmed=null,databaseUrl=process.env.DATABASE_URL,ownedResetLock=options=>withGiveawayResetLock({...options,connectionString:databaseUrl})}) {
+  if (![guildId,roleId,channelId,categoryId].every(v=>idPattern.test(v||'')) || (boatId && !idPattern.test(boatId)) || (!boatId && !ownedFrom) || (unverifiedRoleId && !idPattern.test(unverifiedRoleId))) throw Error('DAILY_GIVEAWAY_CONFIGURATION_INVALID');
   if(fixedResetFrom && onlyChannelId) throw Error('DAILY_GIVEAWAY_FIXED_RESET_PRIVATE_TEST_REQUIRES_ISOLATION');
   let running=false;
   const resetOwner=randomUUID();
@@ -39,7 +40,13 @@ export function createMemberGiveawayQualification({guildId,roleId,boatId,channel
     await sql`CREATE TABLE IF NOT EXISTS daily_giveaway_member_role_grants (user_id text PRIMARY KEY, activity_day text NOT NULL)`;
     await sql`CREATE TABLE IF NOT EXISTS daily_giveaway_sessions (day text PRIMARY KEY, channel_id text NOT NULL, message_id text NOT NULL UNIQUE)`;
     await sql`CREATE TABLE IF NOT EXISTS daily_disqualifications (day text NOT NULL, kind text NOT NULL, user_id text NOT NULL, moderator_id text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(day,kind,user_id))`;
-    if(fixedResetFrom) await sql`CREATE TABLE IF NOT EXISTS daily_giveaway_fixed_role_resets (day text PRIMARY KEY, owner_id text NOT NULL, completed_at timestamptz)`;
+    if(fixedResetFrom) {
+      await sql`CREATE TABLE IF NOT EXISTS daily_giveaway_fixed_role_resets (day text PRIMARY KEY, owner_id text NOT NULL, completed_at timestamptz)`;
+      await sql`ALTER TABLE daily_giveaway_fixed_role_resets ADD COLUMN IF NOT EXISTS lock_version integer NOT NULL DEFAULT 0`;
+      await sql`ALTER TABLE daily_giveaway_fixed_role_resets ADD COLUMN IF NOT EXISTS action_pending boolean NOT NULL DEFAULT false`;
+      await sql`ALTER TABLE daily_giveaway_fixed_role_resets ADD COLUMN IF NOT EXISTS action_user_id text`;
+      await sql`ALTER TABLE daily_giveaway_fixed_role_resets ADD COLUMN IF NOT EXISTS action_started_at timestamptz`;
+    }
   }
   async function tick() {
     if(running) return;
@@ -48,7 +55,7 @@ export function createMemberGiveawayQualification({guildId,roleId,boatId,channel
       const time=now();
       if(fixedResetFrom) {
         const guild=await client.guilds.fetch(guildId);
-        const reset=await resetFixedGiveawayRole({guild,sql,roleId,enabledFrom:fixedResetFrom,ownerId:resetOwner,boatId,channelId,ownedFrom,transitionConfirmed,now});
+        const reset=await resetFixedGiveawayRole({guild,sql,roleId,enabledFrom:fixedResetFrom,ownerId:resetOwner,boatId,channelId,ownedFrom,transitionConfirmed,now,ownedResetLock});
         if(reset.active) {
           const window=giveawayCountWindow(time);
           if(!window) return;

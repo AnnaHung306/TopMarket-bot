@@ -1,83 +1,90 @@
 import assert from 'node:assert/strict';
 import {Collection,PermissionFlagsBits} from 'discord.js';
 import {assertUnverifiedCannotView} from './verified-audience.mjs';
-const unverified='unverified';
+
+const unverified='unverified',verified='verified';
 const member=(id,roles)=>({id,roles:{cache:new Set(roles)}});
-const safe=member('1',[unverified]), normal=member('2',[]);
-let visible=false, calls=0;
-const guild={memberCount:2,members:{list:async()=>{calls++; return new Collection([[safe.id,safe],[normal.id,normal]]);}}};
-const channel={permissionsFor:m=>({has:permission=>{assert.equal(permission,PermissionFlagsBits.ViewChannel);return m===safe && visible;}})};
+const safe=member('1',[unverified]),normal=member('2',[]);
+let visible=false;
+const channel={permissionsFor:m=>({has:permission=>{assert.equal(permission,PermissionFlagsBits.ViewChannel);return m.id===safe.id && visible;}})};
+const pageOf=(members,after,limit=1000)=>new Collection(members.filter(m=>!after||BigInt(m.id)>BigInt(after)).slice(0,limit).map(m=>[m.id,m]));
+const guild={memberCount:999,members:{list:async({after})=>pageOf([safe,normal],after)}};
 await assertUnverifiedCannotView({guild,channel,unverifiedRoleId:unverified});
 visible=true;
-await assert.rejects(()=>assertUnverifiedCannotView({guild,channel,unverifiedRoleId:unverified}),/DAILY_UNVERIFIED_MEMBER_CAN_VIEW/);
-visible=false; guild.memberCount=3;
-await assert.rejects(()=>assertUnverifiedCannotView({guild,channel,unverifiedRoleId:unverified}),/DAILY_MEMBER_SCAN_INCOMPLETE/);
-guild.memberCount=2; guild.members.list=async()=>{throw Error('MISSING_PRIVILEGED_INTENT');};
-await assert.rejects(()=>assertUnverifiedCannotView({guild,channel,unverifiedRoleId:unverified}),/MISSING_PRIVILEGED_INTENT/);
-console.log('verified audience safety tests passed');
+await assert.rejects(assertUnverifiedCannotView({guild,channel,unverifiedRoleId:unverified}),/DAILY_UNVERIFIED_MEMBER_CAN_VIEW/);
+visible=false;
+guild.members.list=async()=>{throw Error('MISSING_PRIVILEGED_INTENT');};
+await assert.rejects(assertUnverifiedCannotView({guild,channel,unverifiedRoleId:unverified}),/MISSING_PRIVILEGED_INTENT/);
 
-// Pagination must inspect beyond the first 1000 members and reject duplicates.
-const bulk=Array.from({length:1000},(_,i)=>member(String(i+10),[]));
-const last=member('1010',[unverified]);
-const paged={memberCount:1001,members:{list:async({after})=>after ? new Collection([[last.id,last]]) : new Collection(bulk.map(m=>[m.id,m]))}};
-let denyLast=true;
-const pgChannel={permissionsFor:m=>({has:()=>m===last && !denyLast})};
-await assertUnverifiedCannotView({guild:paged,channel:pgChannel,unverifiedRoleId:unverified});
-let cursor;
-paged.members.list=async({after})=>{
-  if(after) {cursor=after; return new Collection([[last.id,last]]);}
-  return new Collection([...bulk].reverse().map(m=>[m.id,m]));
+// Fetch until an empty page, including after short pages; never rely on the
+// order of members within a page when choosing the next cursor.
+const all=Array.from({length:2646},(_,i)=>member(String(i+10000),[]));
+const cursors=[];
+const large={memberCount:2648,members:{list:async({after})=>{
+  cursors.push(after||null);
+  return new Collection([...pageOf(all,after).entries()].reverse());
+}}};
+await assertUnverifiedCannotView({guild:large,channel,unverifiedRoleId:unverified});
+assert.deepEqual(cursors,[null,'10999','11999','12645',null,'10999','11999','12645']);
+all[2645]=member('12645',[unverified]);
+const lastPageChannel={permissionsFor:m=>({has:()=>m.id==='12645'})};
+await assert.rejects(assertUnverifiedCannotView({guild:large,channel:lastPageChannel,unverifiedRoleId:unverified}),/DAILY_UNVERIFIED_MEMBER_CAN_VIEW/);
+all[2645]=member('12645',[]);
+const interrupted={memberCount:2646,members:{list:async({after})=>{if(after)throw Error('CONNECTION_LOST');return pageOf(all,after);}}};
+await assert.rejects(assertUnverifiedCannotView({guild:interrupted,channel,unverifiedRoleId:unverified}),/CONNECTION_LOST/);
+const short={memberCount:3,members:{list:async({after})=>pageOf([member('11',[]),member('12',[]),member('13',[])],after,1)}};
+await assertUnverifiedCannotView({guild:short,channel,unverifiedRoleId:unverified});
+const duplicate={memberCount:2,members:{list:async()=>new Collection([[normal.id,normal]])}};
+await assert.rejects(assertUnverifiedCannotView({guild:duplicate,channel,unverifiedRoleId:unverified}),/DAILY_MEMBER_SCAN_INCOMPLETE/);
+
+// Members and all their roles must agree across two independent scans.
+let walk=0,current=[];
+const changing={memberCount:2,members:{list:async({after})=>{
+  if(!after) {walk++;current=walk===1?[normal]:[safe,normal];}
+  return pageOf(current,after);
+}}};
+await assertUnverifiedCannotView({guild:changing,channel,unverifiedRoleId:unverified});
+assert.equal(walk,4,'unstable inventory triggers a fresh pair of complete scans');
+walk=0;
+changing.members.list=async({after})=>{
+  if(!after) {walk++;current=walk%2?[normal]:[safe,normal];}
+  return pageOf(current,after);
 };
-await assertUnverifiedCannotView({guild:paged,channel:pgChannel,unverifiedRoleId:unverified});
-assert.equal(cursor,'1009','pagination uses the greatest ID even when a page is not ordered');
-paged.members.list=async({after})=>after ? new Collection([[last.id,last]]) : new Collection(bulk.map(m=>[m.id,m]));
-denyLast=false;
-await assert.rejects(()=>assertUnverifiedCannotView({guild:paged,channel:pgChannel,unverifiedRoleId:unverified}),/DAILY_UNVERIFIED_MEMBER_CAN_VIEW/);
-paged.members.list=async({after})=>after ? new Collection([[bulk[0].id,bulk[0]]]) : new Collection(bulk.map(m=>[m.id,m]));
-await assert.rejects(()=>assertUnverifiedCannotView({guild:paged,channel:pgChannel,unverifiedRoleId:unverified}),/DAILY_MEMBER_SCAN_INCOMPLETE/);
-console.log('verified audience pagination tests passed');
+await assert.rejects(assertUnverifiedCannotView({guild:changing,channel,unverifiedRoleId:unverified}),/DAILY_MEMBER_SCAN_INCOMPLETE/);
+assert.equal(walk,4,'continually changing member lists fail closed');
+walk=0;
+changing.members.list=async({after})=>{
+  if(!after) {walk++;current=walk%2?[member('11',[])]:[member('12',[])];}
+  return pageOf(current,after);
+};
+await assert.rejects(assertUnverifiedCannotView({guild:changing,channel,unverifiedRoleId:unverified}),/DAILY_MEMBER_SCAN_INCOMPLETE/);
+assert.equal(walk,4,'equal totals with different users are not accepted');
+walk=0;
+const mutable=member('2',[]);
+changing.members.list=async({after})=>{
+  if(!after) {walk++;mutable.roles.cache=walk%2?new Set():new Set([unverified]);}
+  return pageOf([mutable],after);
+};
+await assert.rejects(assertUnverifiedCannotView({guild:changing,channel,unverifiedRoleId:unverified}),/DAILY_MEMBER_SCAN_INCOMPLETE/);
+assert.equal(walk,4,'role changes are detected even if member counts match');
 
-// A member joining during a scan causes one new full scan, never approval of
-// the incomplete first snapshot. Stable discrepancies must still fail closed.
-let attempts=0;
-const joining={memberCount:1,members:{list:async()=>{
-  attempts++;
-  if(attempts===1) {joining.memberCount=2;return new Collection([[normal.id,normal]]);}
-  return new Collection([[normal.id,normal],[safe.id,safe]]);
-}}};
-await assertUnverifiedCannotView({guild:joining,channel,unverifiedRoleId:unverified});
-assert.equal(attempts,2);
-joining.memberCount=3;attempts=0;
-joining.members.list=async()=>{attempts++;return new Collection([[normal.id,normal],[safe.id,safe]]);};
-await assert.rejects(()=>assertUnverifiedCannotView({guild:joining,channel,unverifiedRoleId:unverified}),/expected=3 scanned=2 current=3 pages=1/);
-assert.equal(attempts,1,'stable mismatches do not bypass or repeatedly rescan');
-const threePages=Array.from({length:2646},(_,i)=>member(String(i+10000),[]));
-const starts=[];
-const largeGuild={memberCount:threePages.length,members:{list:async({after})=>{
-  starts.push(after||null);
-  return new Collection(threePages.filter(m=>!after||BigInt(m.id)>BigInt(after)).slice(0,1000).map(m=>[m.id,m]));
-}}};
-await assertUnverifiedCannotView({guild:largeGuild,channel,unverifiedRoleId:unverified});
-assert.deepEqual(starts,[null,'10999','11999'],'a 2646-member guild must scan every page');
-const changing={memberCount:1,members:{list:async()=>{changing.memberCount++;return new Collection([[normal.id,normal]]);}}};
-await assert.rejects(()=>assertUnverifiedCannotView({guild:changing,channel,unverifiedRoleId:unverified}),/DAILY_MEMBER_SCAN_INCOMPLETE/);
-
-// Reconcile only overlapping roles, then verify Discord's freshly fetched state.
-const verified='verified', removed=[];
-const overlap={id:'overlap',roles:{cache:new Map([[verified,{}],[unverified,{}]]),remove:async(id)=>removed.push(id)}};
-const remaining={id:'remaining',roles:{cache:new Map([[verified,{}]])}};
+// Only an overlapping verified/unverified role is removed, followed by a
+// fresh check; failed reconciliation never authorizes the channel.
+const removed=[];
+const overlap={id:'3',roles:{cache:new Map([[verified,{}],[unverified,{}]]),remove:async id=>removed.push(id)}};
+const remaining={id:'3',roles:{cache:new Map([[verified,{}]])}};
 let fetchCount=0;
-const overlapGuild={memberCount:1,members:{list:async()=>new Collection([[overlap.id,overlap]]),fetch:async({user,force})=>{assert.equal(user,overlap.id);assert.equal(force,true);return ++fetchCount%2 ? overlap : remaining;}}};
+const overlapGuild={memberCount:1,members:{list:async({after})=>pageOf([overlap],after),fetch:async({user,force})=>{assert.equal(user,overlap.id);assert.equal(force,true);return ++fetchCount%2?overlap:remaining;}}};
 await assertUnverifiedCannotView({guild:overlapGuild,channel,unverifiedRoleId:unverified,verifiedRoleId:verified});
 assert.deepEqual(removed,[unverified]);
 overlapGuild.members.fetch=async()=>overlap;
-await assert.rejects(()=>assertUnverifiedCannotView({guild:overlapGuild,channel,unverifiedRoleId:unverified,verifiedRoleId:verified}),/DAILY_UNVERIFIED_ROLE_RECONCILIATION_FAILED/);
+await assert.rejects(assertUnverifiedCannotView({guild:overlapGuild,channel,unverifiedRoleId:unverified,verifiedRoleId:verified}),/DAILY_UNVERIFIED_ROLE_RECONCILIATION_FAILED/);
 overlap.roles.remove=async()=>{throw Error('missing permission');};
-await assert.rejects(()=>assertUnverifiedCannotView({guild:overlapGuild,channel,unverifiedRoleId:unverified,verifiedRoleId:verified}),/DAILY_UNVERIFIED_ROLE_RECONCILIATION_FAILED/);
-let restored=false, step=0;
+await assert.rejects(assertUnverifiedCannotView({guild:overlapGuild,channel,unverifiedRoleId:unverified,verifiedRoleId:verified}),/DAILY_UNVERIFIED_ROLE_RECONCILIATION_FAILED/);
+let restored=false,step=0;
 overlap.roles.remove=async()=>{};
 const changed={id:overlap.id,roles:{cache:new Map(),add:async id=>{assert.equal(id,unverified);restored=true;}}};
-overlapGuild.members.fetch=async()=>++step===1 ? overlap : changed;
-await assert.rejects(()=>assertUnverifiedCannotView({guild:overlapGuild,channel,unverifiedRoleId:unverified,verifiedRoleId:verified}),/DAILY_UNVERIFIED_ROLE_RECONCILIATION_FAILED/);
+overlapGuild.members.fetch=async()=>++step===1?overlap:changed;
+await assert.rejects(assertUnverifiedCannotView({guild:overlapGuild,channel,unverifiedRoleId:unverified,verifiedRoleId:verified}),/DAILY_UNVERIFIED_ROLE_RECONCILIATION_FAILED/);
 assert.equal(restored,true);
-console.log('verified and unverified role reconciliation tests passed');
+console.log('complete double-snapshot, churn, permission and reconciliation tests passed');
