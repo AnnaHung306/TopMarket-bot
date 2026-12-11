@@ -1,5 +1,6 @@
 import {PermissionFlagsBits} from 'discord.js';
-import {dateKey,midnight} from './time.mjs';
+import {dateKey,midnight,isActivityDay} from './time.mjs';
+import {fetchConfirmedBoatResult} from './giveaway-boat-result.mjs';
 
 const DAY=86400000;
 const validDate=day=>/^\d{4}-\d{2}-\d{2}$/.test(day||'') && Number.isFinite(midnight(day)) && dateKey(midnight(day))===day;
@@ -10,17 +11,29 @@ export function giveawayResetDay(now) {
   return now>=midnight(today)+9*3600000 ? today : dateKey(midnight(today)-DAY);
 }
 
-// The activation date is an operator attestation that every giveaway using
-// this role has protected its entries. This function never reads giveaway
-// state and never creates roles. Interrupted resets are retried before grants.
-export async function resetFixedGiveawayRole({guild,sql,roleId,enabledFrom,ownerId,now=Date.now}) {
+// Require confirmation before removing any role. Interrupted resets are
+// retried before grants and the role itself is never recreated.
+export async function resetFixedGiveawayRole({guild,sql,roleId,enabledFrom,ownerId,boatId,channelId,ownedFrom=null,transitionConfirmed=null,now=Date.now}) {
   if(!validDate(enabledFrom)) throw Error('DAILY_GIVEAWAY_PERSISTENCE_START_REQUIRED');
   if(!/^[a-f0-9-]{36}$/i.test(ownerId||'')) throw Error('DAILY_GIVEAWAY_RESET_OWNER_INVALID');
   const day=giveawayResetDay(now());
   if(day<enabledFrom) return {day,active:false};
+  if(ownedFrom && day>=ownedFrom && transitionConfirmed!==ownedFrom) throw Error('DAILY_GIVEAWAY_TRANSITION_NOT_CONFIRMED');
   const [existing]=await sql`SELECT owner_id,completed_at FROM daily_giveaway_fixed_role_resets WHERE day=${day}`;
   if(existing?.completed_at) return {day,active:true,alreadyComplete:true};
   if(existing && existing.owner_id!==ownerId) throw Error('DAILY_GIVEAWAY_RESET_NEEDS_REVIEW');
+  // Fail closed: the previous weekday must be explicitly registered and the
+  // original Boat message must show a completed draw before role removal.
+  if(!ownedFrom || day<ownedFrom) {
+    let previous=dateKey(midnight(day)-DAY);
+    while(!isActivityDay(previous)) previous=dateKey(midnight(previous)-DAY);
+    const [session]=await sql`SELECT channel_id,message_id FROM daily_giveaway_sessions WHERE day=${previous}`;
+    let confirmed=false;
+    if(session && session.channel_id===channelId && boatId) {
+      try { confirmed=await fetchConfirmedBoatResult(guild,session,boatId); } catch { /* Unknown is unsafe. */ }
+    }
+    if(!confirmed) throw Error('DAILY_GIVEAWAY_PRIOR_DRAW_UNCONFIRMED');
+  }
   const role=await guild.roles.fetch(roleId);
   if(!role || !guild.members.me?.permissions.has(PermissionFlagsBits.ManageRoles) || role.position>=guild.members.me.roles.highest.position) throw Error('DAILY_GIVEAWAY_ROLE_NOT_MANAGEABLE');
   const all=await guild.members.fetch({time:60000});

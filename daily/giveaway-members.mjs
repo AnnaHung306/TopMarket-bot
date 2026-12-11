@@ -27,7 +27,7 @@ export async function qualifyingMembers({guild,categoryId,start,end,threshold=20
 
 // Disabled unless explicitly configured. Rollover only touches recorded grants
 // after each registered old draw is confirmed; no member enumeration intent.
-export function createMemberGiveawayQualification({guildId,roleId,boatId,channelId,categoryId,client,sql,now=Date.now,onlyChannelId=null,unverifiedRoleId=null,collect=qualifyingMembers,fixedResetFrom=process.env.DAILY_GIVEAWAY_PERSIST_SAFE_START_DAY}) {
+export function createMemberGiveawayQualification({guildId,roleId,boatId,channelId,categoryId,client,sql,now=Date.now,onlyChannelId=null,unverifiedRoleId=null,collect=qualifyingMembers,fixedResetFrom=process.env.DAILY_GIVEAWAY_PERSIST_SAFE_START_DAY,ownedFrom=null,transitionConfirmed=null}) {
   if (![guildId,roleId,boatId,channelId,categoryId].every(v=>idPattern.test(v||'')) || (unverifiedRoleId && !idPattern.test(unverifiedRoleId))) throw Error('DAILY_GIVEAWAY_CONFIGURATION_INVALID');
   if(fixedResetFrom && onlyChannelId) throw Error('DAILY_GIVEAWAY_FIXED_RESET_PRIVATE_TEST_REQUIRES_ISOLATION');
   let running=false;
@@ -48,13 +48,15 @@ export function createMemberGiveawayQualification({guildId,roleId,boatId,channel
       const time=now();
       if(fixedResetFrom) {
         const guild=await client.guilds.fetch(guildId);
-        const reset=await resetFixedGiveawayRole({guild,sql,roleId,enabledFrom:fixedResetFrom,ownerId:resetOwner,now});
+        const reset=await resetFixedGiveawayRole({guild,sql,roleId,enabledFrom:fixedResetFrom,ownerId:resetOwner,boatId,channelId,ownedFrom,transitionConfirmed,now});
         if(reset.active) {
           const window=giveawayCountWindow(time);
           if(!window) return;
           const currentGrants=await sql`SELECT user_id,activity_day FROM daily_giveaway_member_role_grants WHERE activity_day=${window.day}`;
           for(const row of currentGrants) {
-            const [cancelled]=await sql`SELECT 1 FROM daily_disqualifications WHERE day=${window.day} AND kind='giveaway' AND user_id=${row.user_id}`;
+            const [cancelled]=ownedFrom && window.day>=ownedFrom
+              ? await sql`SELECT 1 FROM daily_owned_giveaway_entries WHERE day=${window.day} AND user_id=${row.user_id} AND cancelled_by IS NOT NULL`
+              : await sql`SELECT 1 FROM daily_disqualifications WHERE day=${window.day} AND kind='giveaway' AND user_id=${row.user_id}`;
             if(!cancelled && !unverifiedRoleId) continue;
             let member;
             try {member=await guild.members.fetch({user:row.user_id,force:true});}
@@ -62,7 +64,8 @@ export function createMemberGiveawayQualification({guildId,roleId,boatId,channel
             if(member && !member.roles?.cache) throw Error('DAILY_GIVEAWAY_MEMBER_ROLES_UNAVAILABLE');
             if(member?.roles.cache.has(roleId) && (cancelled || (unverifiedRoleId && member.roles.cache.has(unverifiedRoleId)))) await member.roles.remove(roleId,cancelled ? 'Moderator cancelled giveaway eligibility' : 'Member is not verified');
           }
-          return await grantQualifiedAddOnly({guild,sql,roleId,categoryId,unverifiedRoleId,onlyChannelId,now,collect});
+          const isCancelled=ownedFrom && window.day>=ownedFrom ? async({day,userId})=>Boolean((await sql`SELECT 1 FROM daily_owned_giveaway_entries WHERE day=${day} AND user_id=${userId} AND cancelled_by IS NOT NULL`)[0]) : null;
+          return await grantQualifiedAddOnly({guild,sql,roleId,categoryId,unverifiedRoleId,onlyChannelId,now,collect,isCancelled});
         }
       }
       const day=[dateKey(time-DAY),dateKey(time)].find(d=>isActivityDay(d)&&time>=eventTimes(d,'giveaway').start&&time<eventTimes(d,'giveaway').end);

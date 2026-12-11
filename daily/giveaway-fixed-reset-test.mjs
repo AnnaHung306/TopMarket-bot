@@ -6,12 +6,14 @@ const roleId='10000000000000001',ownerId='11111111-1111-1111-1111-111111111111',
 const round=eventTimes('2026-11-27','giveaway');
 assert.equal(giveawayResetDay(round.end-1),'2026-11-27');
 assert.equal(giveawayResetDay(round.end),'2026-11-28');
-let time=round.end, row, removes=0, size=2, memberCount=2;
+let time=round.end, row, removes=0, size=2, memberCount=2, confirmed=true, registered=true;
+const boatId='10000000000000003',channelId='10000000000000004',messageId='10000000000000005';
 const members=[{manageable:true,roles:{cache:{has:id=>id===roleId},remove:async()=>{removes++;}}},{manageable:true,roles:{cache:{has:()=>false}}}];
-const guild={roles:{fetch:async()=>({position:1})},members:{me:{permissions:{has:()=>true},roles:{highest:{position:2}}},fetch:async()=>({size,values:()=>members.values()})},fetch:async()=>({memberCount})};
+const guild={id:'guild',channels:{fetch:async()=>({guildId:'guild',messages:{fetch:async()=>({id:messageId,channelId,author:{id:boatId},content:confirmed?'🎊 **GIVEAWAY ENDED** 🎊':'open',embeds:[{footer:{text:'Ended at'},timestamp:'2026-11-28T01:00:00Z',description:'No one entered the giveaway!'}],components:[{components:[{customId:'giveaway_message',disabled:true}]}]})}})},roles:{fetch:async()=>({position:1})},members:{me:{permissions:{has:()=>true},roles:{highest:{position:2}}},fetch:async()=>({size,values:()=>members.values()})},fetch:async()=>({memberCount})};
 const sql=async (parts,...values)=>{
   const q=parts.join('?');
   if(q.startsWith('SELECT owner_id')) return row?[row]:[];
+  if(q.startsWith('SELECT channel_id,message_id')) return registered?[{channel_id:channelId,message_id:messageId}]:[];
   if(q.startsWith('INSERT INTO daily_giveaway_fixed_role_resets')) {
     if(row && row.owner_id!==values[1]) return [];
     row={owner_id:values[1],completed_at:null};return [{owner_id:values[1]}];
@@ -19,7 +21,14 @@ const sql=async (parts,...values)=>{
   if(q.startsWith('UPDATE daily_giveaway_fixed_role_resets')) {row.completed_at='done';return [];}
   throw Error(q);
 };
-const args={guild,sql,roleId,enabledFrom:'2026-11-28',ownerId,now:()=>time};
+const args={guild,sql,roleId,enabledFrom:'2026-11-28',ownerId,boatId,channelId,now:()=>time};
+registered=false;
+await assert.rejects(resetFixedGiveawayRole(args),/PRIOR_DRAW_UNCONFIRMED/);
+assert.equal(removes,0,'missing registration never removes eligibility');
+registered=true;confirmed=false;
+await assert.rejects(resetFixedGiveawayRole(args),/PRIOR_DRAW_UNCONFIRMED/);
+assert.equal(removes,0,'active draw never removes eligibility');
+confirmed=true;
 assert.deepEqual(await resetFixedGiveawayRole(args),{day:'2026-11-28',active:true,removed:1});
 await resetFixedGiveawayRole(args);assert.equal(removes,1,'never reset twice after new grants');
 row=undefined;size=1;
@@ -34,4 +43,11 @@ assert.equal(removes,1,'another instance pending reset cannot race');
 time=round.end-1;row=undefined;
 assert.deepEqual(await resetFixedGiveawayRole(args),{day:'2026-11-27',active:false});
 assert.equal(removes,1,'activation date protects the existing activity');
+time=round.end;row=undefined;registered=false;
+await assert.rejects(resetFixedGiveawayRole({...args,ownedFrom:'2026-11-28'}),/TRANSITION_NOT_CONFIRMED/);
+assert.equal(removes,1,'unconfirmed transition never removes old roles');
+await resetFixedGiveawayRole({...args,ownedFrom:'2026-11-28',transitionConfirmed:'2026-11-28'});
+assert.equal(removes,2,'owned giveaway resets without depending on an external draw');
+// The reset SQL stub recognizes only its own reset ledger: any attempt to
+// modify an activity entry or result would fail this test.
 console.log('fixed-role reset, isolation and activation tests passed');

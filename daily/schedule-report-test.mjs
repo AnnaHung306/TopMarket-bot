@@ -16,6 +16,7 @@ const sql=async(parts,...values)=>{
   if(q.startsWith('INSERT INTO daily_events(day,kind,question')) return [];
   if(q.startsWith('SELECT * FROM daily_events WHERE day=')) return values[0]===event.day?[event]:[{day:values[0],kind:'quiz',message_id:'next-message'}];
   if(q.startsWith('SELECT user_id FROM daily_entries')) return [];
+  if(q.startsWith('UPDATE daily_events SET settling=true')) return [{settling:true}];
   if(q.startsWith('UPDATE daily_events SET result=')) {event.result=JSON.parse(values[0]);return [{result:event.result}];}
   if(q.startsWith('UPDATE daily_events SET result_message_id=')) {event.result_message_id=values[0];return [];}
   if(q.includes("kind='quiz' AND result IS NULL AND message_id IS NOT NULL")) return [];

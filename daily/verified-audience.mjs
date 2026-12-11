@@ -3,6 +3,17 @@ import {PermissionFlagsBits} from 'discord.js';
 // Enumerate every guild member. Any error, incomplete snapshot, or unverified
 // member with effective access prevents the activity from opening.
 export async function assertUnverifiedCannotView({guild,channel,unverifiedRoleId,verifiedRoleId}) {
+  for (let attempt=0;attempt<2;attempt++) {
+    try { return await scanAudience({guild,channel,unverifiedRoleId,verifiedRoleId}); }
+    catch(error) {
+      // Retry only a verified change during this scan. A stable mismatch may
+      // mean missing members, so never treat it as an acceptable snapshot.
+      if(error.code!=='DAILY_MEMBER_COUNT_CHANGED' || attempt===1) throw error;
+    }
+  }
+}
+
+async function scanAudience({guild,channel,unverifiedRoleId,verifiedRoleId}) {
   if (!Number.isSafeInteger(guild.memberCount) || guild.memberCount < 1) throw Error('DAILY_MEMBER_COUNT_UNAVAILABLE');
   const expected=guild.memberCount;
   let after, count=0;
@@ -39,11 +50,22 @@ export async function assertUnverifiedCannotView({guild,channel,unverifiedRoleId
       count++;
     }
     if (members.size<1000) {
-      if (count!==expected || guild.memberCount!==expected) throw Error('DAILY_MEMBER_SCAN_INCOMPLETE');
+      const actual=guild.memberCount;
+      if (actual!==expected || count!==expected) {
+        const error=new Error(`DAILY_MEMBER_SCAN_INCOMPLETE expected=${expected} scanned=${count} current=${actual} pages=${page+1}`);
+        if(actual!==expected) error.code='DAILY_MEMBER_COUNT_CHANGED';
+        throw error;
+      }
       return;
     }
-    const next=members.lastKey();
-    if (!next || next===after) throw Error('DAILY_MEMBER_SCAN_INCOMPLETE');
+    // Discord defines after as the highest ID of the previous page; the
+    // collection's insertion order is not a documented ordering guarantee.
+    let next;
+    for(const id of members.keys()) {
+      if(!/^\d+$/.test(id)) throw Error('DAILY_MEMBER_SCAN_INCOMPLETE');
+      if(!next || BigInt(id)>BigInt(next)) next=id;
+    }
+    if (!next || (after && BigInt(next)<=BigInt(after))) throw Error('DAILY_MEMBER_SCAN_INCOMPLETE');
     after=next;
   }
   throw Error('DAILY_MEMBER_SCAN_INCOMPLETE');

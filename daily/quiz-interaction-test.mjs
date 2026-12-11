@@ -15,9 +15,11 @@ const sql=async(parts,...values)=>{
   if(q.startsWith('SELECT 1 FROM daily_entries')) return stored?[stored]:[];
   if(q.startsWith('SELECT 1 FROM daily_disqualifications')) return disqualified?[{}]:[];
   if(q.startsWith('INSERT INTO daily_quiz_questions')) return [];
+  if(q.startsWith('SELECT day FROM daily_events')) return [{day}];
   if(q.startsWith('INSERT INTO daily_entries')) {if(stored||disqualified)return [];stored={answer:values[3]};return [{user_id:user}];}
   throw Error(`Unexpected query ${q}`);
 };
+sql.transaction=async queries=>Promise.all(queries);
 const env={DAILY_GUILD_ID:guildId,DAILY_CHANNEL_ID:channelId,DAILY_MOD_CHANNEL_ID:modId,DAILY_GROUP_CATEGORY_ID:category,DAILY_MODERATOR_ROLE_ID:role,DAILY_BOT_ROLE_ID:botRole,DAILY_GIVEAWAY_BOAT_ID:boat};
 const daily=createDailyModule({client:{},sql,env,now:()=>time,logger:{error:(...args)=>{throw Error(String(args));}}});
 assert.equal(daily.commands.find(command=>command.name==='dailyquiz').default_member_permissions,'0');

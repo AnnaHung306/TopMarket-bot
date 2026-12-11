@@ -23,11 +23,44 @@ const paged={memberCount:1001,members:{list:async({after})=>after ? new Collecti
 let denyLast=true;
 const pgChannel={permissionsFor:m=>({has:()=>m===last && !denyLast})};
 await assertUnverifiedCannotView({guild:paged,channel:pgChannel,unverifiedRoleId:unverified});
+let cursor;
+paged.members.list=async({after})=>{
+  if(after) {cursor=after; return new Collection([[last.id,last]]);}
+  return new Collection([...bulk].reverse().map(m=>[m.id,m]));
+};
+await assertUnverifiedCannotView({guild:paged,channel:pgChannel,unverifiedRoleId:unverified});
+assert.equal(cursor,'1009','pagination uses the greatest ID even when a page is not ordered');
+paged.members.list=async({after})=>after ? new Collection([[last.id,last]]) : new Collection(bulk.map(m=>[m.id,m]));
 denyLast=false;
 await assert.rejects(()=>assertUnverifiedCannotView({guild:paged,channel:pgChannel,unverifiedRoleId:unverified}),/DAILY_UNVERIFIED_MEMBER_CAN_VIEW/);
 paged.members.list=async({after})=>after ? new Collection([[bulk[0].id,bulk[0]]]) : new Collection(bulk.map(m=>[m.id,m]));
 await assert.rejects(()=>assertUnverifiedCannotView({guild:paged,channel:pgChannel,unverifiedRoleId:unverified}),/DAILY_MEMBER_SCAN_INCOMPLETE/);
 console.log('verified audience pagination tests passed');
+
+// A member joining during a scan causes one new full scan, never approval of
+// the incomplete first snapshot. Stable discrepancies must still fail closed.
+let attempts=0;
+const joining={memberCount:1,members:{list:async()=>{
+  attempts++;
+  if(attempts===1) {joining.memberCount=2;return new Collection([[normal.id,normal]]);}
+  return new Collection([[normal.id,normal],[safe.id,safe]]);
+}}};
+await assertUnverifiedCannotView({guild:joining,channel,unverifiedRoleId:unverified});
+assert.equal(attempts,2);
+joining.memberCount=3;attempts=0;
+joining.members.list=async()=>{attempts++;return new Collection([[normal.id,normal],[safe.id,safe]]);};
+await assert.rejects(()=>assertUnverifiedCannotView({guild:joining,channel,unverifiedRoleId:unverified}),/expected=3 scanned=2 current=3 pages=1/);
+assert.equal(attempts,1,'stable mismatches do not bypass or repeatedly rescan');
+const threePages=Array.from({length:2646},(_,i)=>member(String(i+10000),[]));
+const starts=[];
+const largeGuild={memberCount:threePages.length,members:{list:async({after})=>{
+  starts.push(after||null);
+  return new Collection(threePages.filter(m=>!after||BigInt(m.id)>BigInt(after)).slice(0,1000).map(m=>[m.id,m]));
+}}};
+await assertUnverifiedCannotView({guild:largeGuild,channel,unverifiedRoleId:unverified});
+assert.deepEqual(starts,[null,'10999','11999'],'a 2646-member guild must scan every page');
+const changing={memberCount:1,members:{list:async()=>{changing.memberCount++;return new Collection([[normal.id,normal]]);}}};
+await assert.rejects(()=>assertUnverifiedCannotView({guild:changing,channel,unverifiedRoleId:unverified}),/DAILY_MEMBER_SCAN_INCOMPLETE/);
 
 // Reconcile only overlapping roles, then verify Discord's freshly fetched state.
 const verified='verified', removed=[];

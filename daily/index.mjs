@@ -1,20 +1,22 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
+import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
 import { dateKey, midnight, eventTimes, isActivityDay, reportTime } from './time.mjs';
 import { activityRules } from './activity-rules.mjs';
 import { hasMessages } from './eligibility.mjs';
 import { initializeSnapshots, pruneSnapshots, refreshScheduledSnapshots, eligibleWithSnapshot } from './message-snapshot.mjs';
 import { createGiveawayQualification } from './giveaway-qualification.mjs';
 import { createMemberGiveawayQualification } from './giveaway-members.mjs';
-import { createRumbleQualification } from './rumble-qualification.mjs';
 import { giveawayTrackCommand, registerGiveaway } from './giveaway-registration.mjs';
 import { drawWinners } from './draw.mjs';
 import { mayManageActivity, cancelCommand } from './moderator-access.mjs';
 import { recordCancellation, removeGiveawayRole } from './moderation-cancellation.mjs';
-import { quizParticipantIncidents, reviewPages } from './participant-review.mjs';
+import { quizParticipantIncidents, giveawayParticipantIncidents, reviewPages } from './participant-review.mjs';
 import { assertActivityChannelPolicy } from './channel-policy.mjs';
 import { assertUnverifiedCannotView } from './verified-audience.mjs';
+import { createOwnedGiveaway,ownedListCommand } from './giveaway-owned.mjs';
+import { cancelOwnedGiveaway,pruneOwnedGiveaways } from './giveaway-store.mjs';
+import { submitQuizAnswer } from './quiz-store.mjs';
 export { eventTimes } from './time.mjs';
 
 const EPHEMERAL = MessageFlags.Ephemeral;
@@ -57,18 +59,18 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
   const snapshotsEnabled = env.DAILY_SNAPSHOT_ENABLED === 'true';
   const memberGiveawayEnabled = env.DAILY_GIVEAWAY_ENABLED === 'true';
   const fixedResetEnabled = memberGiveawayEnabled && Boolean(env.DAILY_GIVEAWAY_PERSIST_SAFE_START_DAY);
-  const rumbleQualification = env.DAILY_RUMBLE_ENABLED === 'true' ? createRumbleQualification({guildId,roleId:env.DAILY_RUMBLE_ROLE_ID,giveawayRoleId:env.DAILY_GIVEAWAY_ROLE_ID,categoryId:groupCategoryId,client,sql,now,unverifiedRoleId}) : null;
-  if (rumbleQualification && (privateTestChannelId || [moderatorRoleId,botRoleId,unverifiedRoleId,verifiedRoleId].includes(env.DAILY_RUMBLE_ROLE_ID))) throw Error('RUMBLE_ROLE_CONFLICT');
+  const ownedStartDay=env.DAILY_OWNED_GIVEAWAY_START_DAY || null;
+  const ownedGiveaway=ownedStartDay ? createOwnedGiveaway({sql,incidentSql,guildId,channelId,modChannelId,moderatorRoleId,unverifiedRoleId,enabledFrom:ownedStartDay,eligible,preflight:guildAndChannel,send,canOpen:()=>!publicEnabled || (fixedResetEnabled && env.DAILY_OWNED_GIVEAWAY_TRANSITION_CONFIRMED_DAY===ownedStartDay),now,logger}) : null;
   if (memberGiveawayEnabled && env.DAILY_GIVEAWAY_TEST_ENABLED === 'true') throw Error('DAILY_GIVEAWAY_MODES_CONFLICT');
   if (publicEnabled && env.DAILY_GIVEAWAY_TEST_ENABLED === 'true') throw Error('DAILY_PUBLIC_TEST_CONFIGURATION_INVALID');
   const giveawayQualification = memberGiveawayEnabled ? createMemberGiveawayQualification({
-    guildId,roleId:env.DAILY_GIVEAWAY_ROLE_ID,boatId:giveawayBoatId,channelId,categoryId:groupCategoryId,client,sql,now,onlyChannelId:privateTestChannelId,unverifiedRoleId,fixedResetFrom:env.DAILY_GIVEAWAY_PERSIST_SAFE_START_DAY,
+    guildId,roleId:env.DAILY_GIVEAWAY_ROLE_ID,boatId:giveawayBoatId,channelId,categoryId:groupCategoryId,client,sql,now,onlyChannelId:privateTestChannelId,unverifiedRoleId,fixedResetFrom:env.DAILY_GIVEAWAY_PERSIST_SAFE_START_DAY,ownedFrom:ownedStartDay,transitionConfirmed:env.DAILY_OWNED_GIVEAWAY_TRANSITION_CONFIRMED_DAY,
   }) : env.DAILY_GIVEAWAY_TEST_ENABLED === 'true' ? createGiveawayQualification({
     guildId, roleId: env.DAILY_GIVEAWAY_ROLE_ID, testerId: env.DAILY_GIVEAWAY_TEST_USER_ID, boatId:giveawayBoatId, testChannelId:modChannelId,
     channelIds: groupChannelIds, categoryId: groupCategoryId, client, sql, now,
     checkEligibility: ({guild,userId,start,end,required}) => eligible(guild,userId,required,end,start),
   }) : null;
-  let timer, qualificationTimer, rumbleTimer, qualificationPending=false, rumblePending=false, ticking = false, lastSnapshotPruneDay = null;
+  let timer, qualificationTimer, qualificationPending=false, ticking = false, lastSnapshotPruneDay = null, lastGiveawayPruneDay = null, lastGiveawayBlockedNotice = 0;
   const locks = new Map();
   async function locked(key, task) {
     const previous = locks.get(key) || Promise.resolve();
@@ -85,6 +87,7 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
     await sql`ALTER TABLE daily_events ADD COLUMN IF NOT EXISTS mod_result_message_id text`;
     await sql`ALTER TABLE daily_events ADD COLUMN IF NOT EXISTS mod_notice jsonb`;
     await sql`ALTER TABLE daily_events ADD COLUMN IF NOT EXISTS review_notice jsonb`;
+    await sql`ALTER TABLE daily_events ADD COLUMN IF NOT EXISTS settling boolean NOT NULL DEFAULT false`;
     await sql`CREATE TABLE IF NOT EXISTS daily_review_notice_pages (day text NOT NULL, kind text NOT NULL, page integer NOT NULL, message_id text NOT NULL, PRIMARY KEY(day,kind,page))`;
     await sql`CREATE TABLE IF NOT EXISTS daily_mod_notice_pages (day text NOT NULL, kind text NOT NULL, page integer NOT NULL, message_id text NOT NULL, PRIMARY KEY(day,kind,page))`;
     await sql`CREATE TABLE IF NOT EXISTS daily_settings (key text PRIMARY KEY, value text NOT NULL)`;
@@ -180,12 +183,22 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
   }
   async function close(event, channel, modChannel) {
     if (!event.result) {
-      const entries = await sql`SELECT user_id FROM daily_entries WHERE day=${event.day} AND kind='quiz' AND answer=${event.correct} ORDER BY user_id`;
-      const winners = drawWinners(entries.map(x => x.user_id));
-      const result = { winners, candidates: entries.length };
-      const [stored] = await sql`UPDATE daily_events SET result=${JSON.stringify(result)}::jsonb WHERE day=${event.day} AND kind=${event.kind} AND result IS NULL RETURNING result`;
-      if (stored) event.result = stored.result;
-      else [event] = await sql`SELECT * FROM daily_events WHERE day=${event.day} AND kind=${event.kind}`;
+      // Serialize the cutoff against submissions and cancellations across
+      // processes. Once frozen, a restart resumes from the same answer set.
+      const end=eventTimes(event.day,event.kind).end;
+      const [frozen]=await sql`UPDATE daily_events SET settling=true WHERE day=${event.day} AND kind=${event.kind} AND result IS NULL AND clock_timestamp()>=${new Date(end).toISOString()}::timestamptz RETURNING settling`;
+      if (!frozen) {
+        [event]=await sql`SELECT * FROM daily_events WHERE day=${event.day} AND kind=${event.kind}`;
+        if(!event?.result) throw Error('DAILY_QUIZ_NOT_READY_TO_SETTLE');
+      }
+      if(!event.result) {
+        const entries = await sql`SELECT user_id FROM daily_entries WHERE day=${event.day} AND kind='quiz' AND answer=${event.correct} ORDER BY user_id`;
+        const winners = drawWinners(entries.map(x => x.user_id));
+        const result = { winners, candidates: entries.length };
+        const [stored] = await sql`UPDATE daily_events SET result=${JSON.stringify(result)}::jsonb WHERE day=${event.day} AND kind=${event.kind} AND result IS NULL RETURNING result`;
+        if (stored) event.result = stored.result;
+        else [event] = await sql`SELECT * FROM daily_events WHERE day=${event.day} AND kind=${event.kind}`;
+      }
     }
     if (!event.result_message_id) {
       const title = '每日答題';
@@ -239,8 +252,16 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
           catch (error) { logger.error('DAILY_SNAPSHOT_RETENTION_FAILED',error); }
         }
       }
+      if (ownedGiveaway && dateKey(now())!==lastGiveawayPruneDay) {
+        try { await pruneOwnedGiveaways(sql,now()); lastGiveawayPruneDay=dateKey(now()); }
+        catch(error) { logger.error('DAILY_GIVEAWAY_RETENTION_FAILED',error); }
+      }
       const { guild, channel, modChannel } = await guildAndChannel();
       const time = now();
+      if(ownedGiveaway) {
+        try { await ownedGiveaway.tick({channel,modChannel}); }
+        catch(error) {logger.error('DAILY_OWNED_GIVEAWAY_TICK_FAILED',error);}
+      }
       for (const event of await sql`SELECT * FROM daily_events WHERE kind='quiz' AND result IS NULL AND message_id IS NOT NULL`) {
         const {start,end} = eventTimes(event.day,'quiz');
         if (time >= end - 15 * 60000 && time < end) {
@@ -270,7 +291,7 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
         if (time >= start && time < end) await open(day,kind,channel);
       }
       // Settlement and reports must not wait behind an hourly history scan.
-      if (giveawayQualification && !fixedResetEnabled) {
+      if (giveawayQualification && !fixedResetEnabled && !(ownedStartDay && dateKey(now())>=ownedStartDay)) {
         try { await locked('giveaway:qualification', () => giveawayQualification.tick()); }
         catch (error) { logger.error('DAILY_GIVEAWAY_QUALIFICATION_FAILED', error); }
       }
@@ -283,19 +304,53 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
   }
   async function handle(interaction) {
     if (interaction.guildId !== guildId) return;
+    if (ownedGiveaway && await ownedGiveaway.handle(interaction)) return;
+    if (interaction.isChatInputCommand() && interaction.commandName==='giveaway-list' && ownedGiveaway) {
+      if(!mayManageActivity(interaction,{guildId,modChannelId,moderatorRoleId})) return interaction.reply({content:'僅限 MOD 在私人管理頻道查詢。',flags:EPHEMERAL});
+      await interaction.deferReply({flags:EPHEMERAL});
+      const day=interaction.options.getString('date',true);
+      if(!isActivityDay(day) || day<ownedStartDay) return interaction.editReply('日期無效或不在自有 Giveaway 的範圍。');
+      const [event]=await sql`SELECT day,state,result FROM daily_owned_giveaways WHERE day=${day}`;
+      if(!event) return interaction.editReply('查無這一天的自有 Giveaway。');
+      const rows=await sql`SELECT user_id,entered_at,cancelled_by FROM daily_owned_giveaway_entries WHERE day=${day} ORDER BY user_id`;
+      const pages=[`**${day} Giveaway 報名紀錄**`];
+      for(const row of rows) {
+        const line=`<@${row.user_id}>（${row.user_id}）：${row.cancelled_by?'MOD 已取消':row.entered_at?'已報名':'未報名'}`;
+        if(pages.at(-1).length+line.length+1>1800) pages.push(`**${day} Giveaway 報名紀錄（續）**`);
+        pages[pages.length-1]+=`\n${line}`;
+      }
+      if(!rows.length) pages[0]+='\n目前沒有報名紀錄。';
+      const files=event.result ? [new AttachmentBuilder(Buffer.from(JSON.stringify(event.result,null,2),'utf8'),{name:`giveaway-${day}-verification.json`})] : [];
+      await interaction.editReply({content:pages[0],files,allowedMentions:{parse:[]}});
+      for(const content of pages.slice(1)) await interaction.followUp({content,flags:EPHEMERAL,allowedMentions:{parse:[]}});
+      return;
+    }
     if (interaction.isChatInputCommand() && interaction.commandName === 'cancel') {
       const settings = {guildId,modChannelId,moderatorRoleId};
       if (!mayManageActivity(interaction,settings)) return interaction.reply({content:'僅限 MOD 在私人管理頻道使用。',flags:EPHEMERAL});
       const targetId = interaction.options.getUser('user',true).id;
       const activity = interaction.options.getString('activity',true);
       if (!['quiz','giveaway'].includes(activity)) return interaction.reply({content:'活動選項無效。',flags:EPHEMERAL});
-      if (activity === 'giveaway' && !giveawayQualification) return interaction.reply({content:'Giveaway 資格功能尚未啟用，無法取消該活動資格。',flags:EPHEMERAL});
+      const ownedActive=activity==='giveaway' && ownedGiveaway && dateKey(now())>=ownedStartDay;
+      if (activity === 'giveaway' && !giveawayQualification && !ownedActive) return interaction.reply({content:'Giveaway 資格功能尚未啟用，無法取消該活動資格。',flags:EPHEMERAL});
       if (giveawayQualification && !memberGiveawayEnabled && targetId !== env.DAILY_GIVEAWAY_TEST_USER_ID) return interaction.reply({content:'目前僅能取消指定測試者；正式功能尚未啟用。',flags:EPHEMERAL});
       await interaction.deferReply({flags:EPHEMERAL});
       try {
         const time = now();
         const activeDay = [dateKey(time-DAY),dateKey(time)].find(d => isActivityDay(d) && time >= eventTimes(d,activity).start && time < eventTimes(d,activity).end);
         if (!activeDay) return interaction.editReply('目前沒有進行中的活動，無法取消資格。');
+        if(ownedActive && activeDay>=ownedStartDay) {
+          return await locked('giveaway:qualification',async()=>{
+            const row=await cancelOwnedGiveaway(sql,{day:activeDay,userId:targetId,moderatorId:interaction.user.id});
+            if(!row?.active) return interaction.editReply('目前沒有可取消的 Giveaway 場次。');
+            let roleNotice='';
+            if(memberGiveawayEnabled) {
+              try {const guild=await client.guilds.fetch(guildId);await removeGiveawayRole({guild,roleId:env.DAILY_GIVEAWAY_ROLE_ID,targetId});}
+              catch(error) {logger.error('DAILY_CANCEL_ROLE_REMOVE_FAILED',error);roleNotice=' 身分組未能確認收回，請通知 MOD 檢查；本場報名仍已取消。';}
+            }
+            return interaction.editReply(`已取消 ${activeDay} 這場 Giveaway 的參賽資格，且保留稽核紀錄；不影響每日答題。${roleNotice}`);
+          });
+        }
         const result = await locked('giveaway:qualification', () => locked(`quiz:${activeDay}`, async () => {
           const current = now();
           if (current < eventTimes(activeDay,activity).start || current >= eventTimes(activeDay,activity).end) throw Error('DAILY_CANCEL_ACTIVITY_EXPIRED');
@@ -315,6 +370,7 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
     }
     if (interaction.isChatInputCommand() && interaction.commandName === 'giveaway-track' && giveawayQualification) {
       if (!mayManageActivity(interaction,{guildId,modChannelId,moderatorRoleId})) return interaction.reply({content:'僅限 MOD 在私人管理頻道使用。',flags:EPHEMERAL});
+      if(ownedStartDay && dateKey(now())>=ownedStartDay) return interaction.reply({content:'目前由自家 Bot 管理 Giveaway，無須登記外部抽獎。',flags:EPHEMERAL});
       await interaction.deferReply({flags:EPHEMERAL});
       try {
         const {guild} = await guildAndChannel();
@@ -325,16 +381,20 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
     }
     if (interaction.isChatInputCommand() && interaction.commandName === 'activity-review') {
       if (!mayManageActivity(interaction,{guildId,modChannelId,moderatorRoleId})) return interaction.reply({content:'僅限 MOD 在私人管理頻道使用。',flags:EPHEMERAL});
-      if (interaction.options.getString('activity',true) !== 'quiz') return interaction.reply({content:'尚無法取得 Giveaway Boat 的實際參賽名單，無法提供統計。',flags:EPHEMERAL});
+      const activity=interaction.options.getString('activity',true);
+      if(!['quiz','giveaway'].includes(activity)) return interaction.reply({content:'活動選項無效。',flags:EPHEMERAL});
+      if(activity==='giveaway' && (!ownedGiveaway || dateKey(now())<ownedStartDay)) return interaction.reply({content:'目前尚未啟用自家 Giveaway 名單。',flags:EPHEMERAL});
       await interaction.deferReply({flags:EPHEMERAL});
       const time=now();
-      const day=[dateKey(time-DAY),dateKey(time)].find(d => isActivityDay(d) && time >= eventTimes(d,'quiz').start && time < eventTimes(d,'quiz').end);
-      if (!day) return interaction.editReply('目前沒有進行中的每日答題。');
-      const [event] = await sql`SELECT message_id,result FROM daily_events WHERE day=${day} AND kind='quiz'`;
-      if (!event?.message_id || event.result) return interaction.editReply('無法確認本場答題正在進行。');
+      const day=[dateKey(time-DAY),dateKey(time)].find(d => isActivityDay(d) && time >= eventTimes(d,activity).start && time < eventTimes(d,activity).end);
+      if (!day) return interaction.editReply('目前沒有進行中的活動。');
       try {
-        const rows=await quizParticipantIncidents(sql,{guildId,day,start:eventTimes(day,'quiz').start,end:time,incidentSql});
-        const pages=reviewPages(day,rows,time);
+        const [event]=activity==='quiz' ? await sql`SELECT message_id,result FROM daily_events WHERE day=${day} AND kind='quiz'`
+          : await sql`SELECT message_id,state FROM daily_owned_giveaways WHERE day=${day}`;
+        if(!event?.message_id || (activity==='quiz' ? event.result : event.state!=='open')) return interaction.editReply('無法確認本場活動正在進行。');
+        const params={guildId,day,start:eventTimes(day,activity).start,end:time,incidentSql};
+        const rows=activity==='quiz' ? await quizParticipantIncidents(sql,params) : await giveawayParticipantIncidents(sql,params);
+        const pages=reviewPages(day,rows,time,activity==='quiz'?'每日答題':'Giveaway');
         await interaction.editReply({content:pages[0],allowedMentions:{parse:[]}});
         for (const content of pages.slice(1)) await interaction.followUp({content,flags:EPHEMERAL,allowedMentions:{parse:[]}});
       } catch (error) { logger.error('DAILY_REVIEW_FAILED',error); return interaction.editReply('無法取得參賽者或刷頻紀錄，請檢查資料庫。'); }
@@ -383,7 +443,7 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
       return await locked(`${kind}:${day}`, async () => {
         if (now() >= end) return interaction.editReply({content:'活動已截止。',components:[]});
         if (!await verified()) return interaction.editReply({content:'目前尚未完成伺服器驗證，無法參加活動。',components:[]});
-        const [added] = await sql`INSERT INTO daily_entries(day,kind,user_id,answer) SELECT ${day},${kind},${interaction.user.id},${answer} WHERE EXISTS (SELECT 1 FROM daily_events WHERE day=${day} AND kind=${kind} AND result IS NULL) AND NOT EXISTS (SELECT 1 FROM daily_disqualifications WHERE day=${day} AND kind=${kind} AND user_id=${interaction.user.id}) ON CONFLICT DO NOTHING RETURNING user_id`;
+        const added=await submitQuizAnswer(sql,{day,kind,userId:interaction.user.id,answer,end});
         return interaction.editReply({content:added ? `已提交答案 ${answer}，本場不能修改。` : '你已回答、資格已取消或活動已結束。',components:[]});
       });
     } catch (error) { logger.error('DAILY_ELIGIBILITY_FAILED',error); return interaction.editReply({content:'目前無法驗證發言資格，請稍後重試或聯絡 MOD。',components:[]}); }
@@ -394,13 +454,18 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
     void (async()=>{
       await guildAndChannel();
       await locked('giveaway:qualification',()=>giveawayQualification.tick());
-    })().catch(error=>logger.error('DAILY_GIVEAWAY_QUALIFICATION_FAILED',error))
+    })().catch(async error=>{
+      logger.error('DAILY_GIVEAWAY_QUALIFICATION_FAILED',error);
+      if(error.message==='DAILY_GIVEAWAY_PRIOR_DRAW_UNCONFIRMED' && now()-lastGiveawayBlockedNotice>=3600000) {
+        try {
+          const guild=await client.guilds.fetch(guildId);
+          const modChannel=await guild.channels.fetch(modChannelId);
+          await modChannel.send({content:`<@&${moderatorRoleId}> 無法確認前一場 Giveaway 已開獎；暫停收回舊資格和發放新資格，請核對並登記場次。`,allowedMentions:{roles:[moderatorRoleId]}});
+          lastGiveawayBlockedNotice=now();
+        } catch(noticeError) { logger.error('DAILY_GIVEAWAY_BLOCK_NOTICE_FAILED',noticeError); }
+      }
+    })
       .finally(()=>{qualificationPending=false;});
   }
-  function scheduleRumbleQualification() {
-    if(!rumbleQualification || rumblePending) return;
-    rumblePending=true;
-    void rumbleQualification.tick().catch(error=>logger.error('DAILY_RUMBLE_QUALIFICATION_FAILED',error)).finally(()=>{rumblePending=false;});
-  }
-  return { guildId, commands:[command.toJSON(),reviewCommand.toJSON(),cancelCommand.toJSON(),...(giveawayQualification ? [giveawayTrackCommand.toJSON()] : [])], handle, tick, initialize, async start() { await initialize(); if (giveawayQualification) await giveawayQualification.initialize(); if(rumbleQualification) await rumbleQualification.initialize(); scheduleFixedQualification(); scheduleRumbleQualification(); await tick(); timer = setInterval(tick, 30000); if(fixedResetEnabled) qualificationTimer=setInterval(scheduleFixedQualification,30000); if(rumbleQualification) rumbleTimer=setInterval(scheduleRumbleQualification,30000); }, stop() { clearInterval(timer); clearInterval(qualificationTimer); clearInterval(rumbleTimer); } };
+  return { guildId, commands:[command.toJSON(),reviewCommand.toJSON(),cancelCommand.toJSON(),...(giveawayQualification ? [giveawayTrackCommand.toJSON()] : []),...(ownedGiveaway?[ownedListCommand.toJSON()]:[])], handle, tick, initialize, async start() { await initialize(); if (giveawayQualification) await giveawayQualification.initialize(); if(ownedGiveaway) await ownedGiveaway.initialize(); scheduleFixedQualification(); await tick(); timer = setInterval(tick, 30000); if(fixedResetEnabled) qualificationTimer=setInterval(scheduleFixedQualification,30000); }, stop() { clearInterval(timer); clearInterval(qualificationTimer); } };
 }
