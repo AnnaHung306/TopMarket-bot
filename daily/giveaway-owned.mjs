@@ -2,6 +2,7 @@ import {ActionRowBuilder,ButtonBuilder,ButtonStyle,EmbedBuilder,MessageFlags,Sla
 import {eventTimes,isActivityDay,dateKey} from './time.mjs';
 import {initializeGiveawayStore,prepareGiveaway,enterGiveaway,freezeAndDrawGiveaway} from './giveaway-store.mjs';
 import {activityRules} from './activity-rules.mjs';
+import {recoverGiveawayMessage} from './giveaway-message-recovery.mjs';
 
 const DAY=86400000;
 const snowflake=/^\d{17,20}$/;
@@ -11,7 +12,7 @@ function content(day,commitment) {
   const {start,end}=eventTimes(day,'giveaway');
   return `🎉 **GIVEAWAY** 🎉\n\n**2U × 2 位**\n開始：<t:${Math.floor(start/1000)}:F>\n截止並開獎：<t:${Math.floor(end/1000)}:F>\n\n**參加方式：**本場期間在 Group Chat 文字頻道累積 20 則發言後，點下方按鈕報名。討論串與機器人訊息不計；MOD 也須符合發言條件。\n禁止無意義刷頻，MOD 可取消當日兩項活動資格；發現刷頻可 tag MOD 檢舉。\n09:00 至 10:00 不計發言；週末不開新場，週五場週六開獎。\n每人僅能報名一次，抽出兩名不同得獎者，每人 2U，由 MOD 人工發放；問題請開 ticket 並附上活動與時間。\n\n抽獎承諾（SHA-256）：\`${commitment}\``;
 }
-export function createOwnedGiveaway({sql,incidentSql=sql,guildId,channelId,modChannelId,moderatorRoleId,unverifiedRoleId,enabledFrom,eligible,preflight,send,canOpen=()=>true,now=Date.now,logger=console}) {
+export function createOwnedGiveaway({sql,incidentSql=sql,guildId,channelId,modChannelId,moderatorRoleId,unverifiedRoleId,enabledFrom,eligible,preflight,send,botId,canOpen=()=>true,now=Date.now,logger=console}) {
   if(!isActivityDay(enabledFrom) || ![guildId,channelId,modChannelId,moderatorRoleId].every(id=>snowflake.test(id||''))) throw Error('GIVEAWAY_OWNED_CONFIG_INVALID');
   async function initialize(){
     await initializeGiveawayStore(sql);
@@ -31,6 +32,16 @@ export function createOwnedGiveaway({sql,incidentSql=sql,guildId,channelId,modCh
     await sql`UPDATE daily_owned_giveaways SET message_id=${msg.id} WHERE day=${day} AND message_id IS NULL AND state='open'`;
   }
   async function close(day,channel,modChannel) {
+    const [pending]=await sql`SELECT message_id,commitment FROM daily_owned_giveaways WHERE day=${day}`;
+    if(pending && !pending.message_id) {
+      const currentBotId=typeof botId==='function'?botId():botId;
+      if(!snowflake.test(currentBotId||'')) throw Error('GIVEAWAY_RECOVERY_BOT_ID_REQUIRED');
+      const recovered=await recoverGiveawayMessage({channel,day,commitment:pending.commitment,botId:currentBotId});
+      if(!recovered) throw Error('GIVEAWAY_RECOVERY_MESSAGE_NOT_FOUND');
+      await sql`UPDATE daily_owned_giveaways SET message_id=${recovered.id} WHERE day=${day} AND message_id IS NULL AND state='open'`;
+      const [confirmed]=await sql`SELECT message_id FROM daily_owned_giveaways WHERE day=${day}`;
+      if(confirmed?.message_id!==recovered.id) throw Error('GIVEAWAY_RECOVERY_MESSAGE_CONFLICT');
+    }
     const event=await freezeAndDrawGiveaway(sql,day), result=event.result;
     if(!event.result_message_id) {
       const winners=result.winners.map(id=>`<@${id}>`).join('、')||'無';

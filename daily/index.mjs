@@ -62,7 +62,7 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
   const snapshotsEnabled = env.DAILY_SNAPSHOT_ENABLED === 'true';
   const memberGiveawayEnabled = env.DAILY_GIVEAWAY_ENABLED === 'true';
   const fixedResetEnabled = memberGiveawayEnabled && Boolean(env.DAILY_GIVEAWAY_PERSIST_SAFE_START_DAY);
-  const ownedGiveaway=ownedStartDay ? createOwnedGiveaway({sql,incidentSql,guildId,channelId,modChannelId,moderatorRoleId,unverifiedRoleId,enabledFrom:ownedStartDay,eligible,preflight:guildAndChannel,send,canOpen:()=>!publicEnabled || (fixedResetEnabled && env.DAILY_OWNED_GIVEAWAY_TRANSITION_CONFIRMED_DAY===ownedStartDay),now,logger}) : null;
+  const ownedGiveaway=ownedStartDay ? createOwnedGiveaway({sql,incidentSql,guildId,channelId,modChannelId,moderatorRoleId,unverifiedRoleId,enabledFrom:ownedStartDay,eligible,preflight:guildAndChannel,send,botId:()=>client.user?.id,canOpen:()=>!publicEnabled || (fixedResetEnabled && env.DAILY_OWNED_GIVEAWAY_TRANSITION_CONFIRMED_DAY===ownedStartDay),now,logger}) : null;
   if (memberGiveawayEnabled && env.DAILY_GIVEAWAY_TEST_ENABLED === 'true') throw Error('DAILY_GIVEAWAY_MODES_CONFLICT');
   if (publicEnabled && env.DAILY_GIVEAWAY_TEST_ENABLED === 'true') throw Error('DAILY_PUBLIC_TEST_CONFIGURATION_INVALID');
   const giveawayQualification = memberGiveawayEnabled ? createMemberGiveawayQualification({
