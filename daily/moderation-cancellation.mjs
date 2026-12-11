@@ -11,6 +11,26 @@ export async function recordCancellation({ interaction, settings, targetId, acti
   const time=now();
   const day=[dateKey(time-DAY),dateKey(time)].find(d=>isActivityDay(d) && time>=eventTimes(d,activity).start && time<eventTimes(d,activity).end);
   if (!day) throw Error('DAILY_CANCEL_NO_ACTIVE_ACTIVITY');
+  if(activity==='quiz') {
+    const {end}=eventTimes(day,'quiz');
+    const [,rows]=await sql.transaction([
+      sql`SELECT day FROM daily_events WHERE day=${day} AND kind='quiz' FOR UPDATE`,
+      sql`WITH locked AS (
+      SELECT day,kind FROM daily_events WHERE day=${day} AND kind='quiz' AND result IS NULL AND settling=false
+    ), recorded AS (
+      INSERT INTO daily_disqualifications(day,kind,user_id,moderator_id)
+      SELECT day,kind,${targetId},${interaction.user.id} FROM locked WHERE clock_timestamp()<${new Date(end).toISOString()}::timestamptz
+      ON CONFLICT(day,kind,user_id) DO NOTHING RETURNING kind
+    ), removed AS (
+      DELETE FROM daily_entries WHERE day=${day} AND kind='quiz' AND user_id=${targetId}
+        AND EXISTS(SELECT 1 FROM locked WHERE clock_timestamp()<${new Date(end).toISOString()}::timestamptz) RETURNING user_id
+    ) SELECT EXISTS(SELECT 1 FROM locked WHERE clock_timestamp()<${new Date(end).toISOString()}::timestamptz) AS active,
+      (SELECT count(*)::int FROM recorded) AS newly_recorded,(SELECT count(*)::int FROM removed) AS quiz_entries_removed`,
+    ]);
+    const [row]=rows;
+    if(!row?.active) throw Error('DAILY_CANCEL_NO_ACTIVE_ACTIVITY');
+    return {day,activity,newlyRecorded:row.newly_recorded,quizEntriesRemoved:row.quiz_entries_removed,giveawayRemovalConfirmed:false};
+  }
   // Record only the selected activity and its start date. Persist the decision
   // before any external role update to prevent re-grant.
   const [row]=await sql`WITH recorded AS (

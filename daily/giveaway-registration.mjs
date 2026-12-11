@@ -12,6 +12,7 @@ export const giveawayTrackCommand = new SlashCommandBuilder()
   .addStringOption(o => o.setName('message-id').setDescription('Giveaway Boat 抽獎貼文的訊息 ID').setRequired(true));
 
 export async function registerGiveaway({ guild, channelId, boatId, day, messageId, sql }) {
+  if (!snowflake.test(boatId||'')) throw Error('DAILY_GIVEAWAY_BOAT_NOT_CONFIGURED');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(midnight(day)) || dateKey(midnight(day)) !== day || !snowflake.test(messageId)) throw Error('DAILY_GIVEAWAY_REGISTRATION_INVALID');
   const channel = await guild.channels.fetch(channelId);
   if (!channel || channel.guildId !== guild.id || !channel.messages) throw Error('DAILY_GIVEAWAY_CHANNEL_UNVERIFIED');
