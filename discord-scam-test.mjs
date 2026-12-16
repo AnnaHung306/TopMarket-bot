@@ -24,6 +24,11 @@ const FUNDS = /(?:funds|assets|crypto|資產|资产|損失|损失|款項|款项)
 const WARNING = /(?:不要|請勿|请勿|切勿|別|别|千萬不要|千万不要|勿|do\s+not|don't|never).{0,16}(?:加|提供|輸入|输入|傳|发送|點|点|連接|连接|download|install|share|send|enter|click|connect)/iu;
 const BLOCKED_INVITE = /(?<![@\w.-])(?:https?:\/\/)?(?:discordapp\.com\/invite|discord\.gg)\/complaint\/?(?=$|[?#\s,.;!<>()[\]*_~`|])/iu;
 const BLOCKED_REASON = '攔截指定的不安全邀請連結';
+const BLOCKED_MINT_HOST = 'openn02.unaux.com';
+const BLOCKED_MINT_REASON = '攔截指定的不安全鑄造網站';
+function isBlockedMintHost(content) {
+  return splitLinks(content).hosts.includes(BLOCKED_MINT_HOST);
+}
 // Restrict reconstruction to this exact known invite, not arbitrary links.
 const OBFUSCATED_INVITE = /(?<![@\w.-])(?:discordapp\.com\/invite|discord\.gg)\/complaint(?=$|[?#,.;!<>()[\]_~`|])/iu;
 // Discord invite codes are case-sensitive; do not match a different code.
@@ -67,6 +72,7 @@ export function classifyScamTest(message, inScope = privateScope) {
   const content = message.content.normalize('NFKC');
   const { hosts, text } = splitLinks(content);
   const hasLink = hosts.length > 0;
+  if (isBlockedMintHost(content)) return BLOCKED_MINT_REASON;
   if (isBlockedInvite(content)) return BLOCKED_REASON;
   if (WARNING.test(text)) return null;
   if (SECRET.test(text) && REQUEST.test(text)) return '要求提供錢包敏感資訊';
@@ -84,11 +90,22 @@ export function createScamTestHandler({ checkLinks = createLinkChecker(), now = 
   return async message => {
     if (!inScope(message) || typeof message.content !== 'string' || message.system || !message.author?.id) return;
     if (message.client?.user?.id && message.author.id === message.client.user.id) return;
-    const blockedInvite = isBlockedInvite(message.content.normalize('NFKC'));
+    const normalizedContent = message.content.normalize('NFKC');
+    const blockedMint = isBlockedMintHost(normalizedContent);
+    const blockedInvite = blockedMint || isBlockedInvite(normalizedContent);
     const verifiedLink = !blockedInvite && await isRestrictedVerifiedLink(message, verifiedLinkMode);
     if ((!blockedInvite && !verifiedLink && (targetOnly || !eligibleMessage(message, inScope))) || !await canAct()) return;
     let result;
     if (blockedInvite || verifiedLink) {
+      const moderator = await moderatorStatus(message);
+      if (moderator !== false) {
+        try {
+          const channel = await getModChannel(message);
+          const outcome = moderator === true ? '偵測到敏感訊息，由mod發送因此保留' : '無法確認發文者身分，訊息保留，請人工檢查';
+          await channel.send({ content: `⚠️ 防詐提醒（未刪除）\n使用者帳號：${message.author.username || '無法取得帳號'}\n頻道 ID：${message.channelId}\n訊息 ID：${message.id}\n原因：${blockedMint ? BLOCKED_MINT_REASON : blockedInvite ? BLOCKED_REASON : '一般成員發布連結'}\n結果：${outcome}`, allowedMentions: { parse: [] } });
+        } catch (error) { console.error('Scam test alert failed:', error.message); }
+        return;
+      }
       try { await message.delete(); result = message.channelId === MOD_CHANNEL ? '已刪除原始測試訊息（此提醒會保留）' : '已刪除原始訊息（此提醒會保留）'; }
       catch (error) { console.error('Blocked invite deletion failed:', error.code ?? error.message); result = '刪除失敗（訊息可能已刪除或權限不足）'; }
     }
@@ -106,7 +123,7 @@ export function createScamTestHandler({ checkLinks = createLinkChecker(), now = 
       try { await modChannel.send({ content: `${message.channelId === MOD_CHANNEL ? '⚠️ 測試提醒' : '⚠️ 提醒'}：部分網域無法完成風險查詢，請 Mod 人工檢查；未查到不代表安全。`, allowedMentions: { parse: [] } }); }
       catch (error) { console.error('Link lookup alert failed:', error.message); }
     }
-    const reason = blockedInvite ? BLOCKED_REASON : verifiedLink ? '一般成員發布連結' : lookup.reason || classifyScamTest(message, inScope);
+    const reason = blockedMint ? BLOCKED_MINT_REASON : blockedInvite ? BLOCKED_REASON : verifiedLink ? '一般成員發布連結' : lookup.reason || classifyScamTest(message, inScope);
     if (!reason || !await canAct()) return;
     if (!blockedInvite && !verifiedLink) {
       const moderator = await moderatorStatus(message);

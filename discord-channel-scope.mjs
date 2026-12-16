@@ -19,8 +19,24 @@ export function createChannelScope(options) {
 }
 
 // Giveaway monitoring only enables scam checks; other chat automation keeps its own scope.
-export function createScamChannelScope(options) {
-  return scopedChannels(SCAM_CHANNELS, options);
+export function createScamChannelScope({ communityEnabled = false, now = Date.now } = {}) {
+  return message => {
+    if (message.guildId !== GUILD) return false;
+    if (message.channelId === MOD_CHANNEL) return true;
+    if (!communityEnabled || now() < COMMUNITY_START) return false;
+    if (SCAM_CHANNELS.has(message.channelId)) return true;
+    const channel = message.channel;
+    const role = message.guild?.roles?.cache?.get('1547133122343084043');
+    if (!channel?.isTextBased?.() || !role || !channel.permissionsFor) return false;
+    try {
+      const permissions = channel.permissionsFor(role);
+      const send = channel.isThread?.() ? PermissionFlagsBits.SendMessagesInThreads : PermissionFlagsBits.SendMessages;
+      return !!permissions?.has([PermissionFlagsBits.ViewChannel, send]);
+    } catch (error) {
+      console.error('Scam channel permission check failed:', error.code ?? error.message);
+      return false;
+    }
+  };
 }
 
 export async function moderatorChannel(message) {
