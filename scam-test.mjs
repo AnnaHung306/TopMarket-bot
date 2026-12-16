@@ -3,8 +3,53 @@ import { classifyScamTest, createScamTestHandler, createScamUpdateHandler } from
 import { createLinkChecker, splitLinks } from './discord-link-check.mjs';
 import { isRestrictedVerifiedLink } from './discord-verified-link-policy.mjs';
 import { PermissionFlagsBits } from 'discord.js';
+import { createScamChannelScope } from './discord-channel-scope.mjs';
 const verifiedMember = (ids, admin = false) => ({ roles: { cache: new Map(ids.map(id => [id, true])) }, permissions: { has: bit => admin && bit === PermissionFlagsBits.Administrator } });
 const base = { id: '1580079908476944384', guildId: '1541304826674155550', channelId: '1572821315507855430', author: { id: '123', username: 'chienen', bot: false }, member: verifiedMember([]) };
+const mintScam = 'We are excited to announce a new, free Mint opportunity in partnership with OpenSea!\n🚀Members of this server are invited to participate.\nTo secure your spot, please visit the official minting page: [MINT HERE](http://openn02.unaux.com/)\nWe encourage you to participate soon, as selection is limited.';
+const scope = createScamChannelScope({ communityEnabled: true });
+const role = { id: '1547133122343084043' };
+const scoped = { ...base, channelId: 'post', guild: { roles: { cache: new Map([[role.id, role]]) } }, channel: { isTextBased: () => true, isThread: () => false, permissionsFor: () => ({ has: bits => bits.includes(PermissionFlagsBits.ViewChannel) && bits.includes(PermissionFlagsBits.SendMessages) }) } };
+assert.equal(scope(scoped), true);
+assert.equal(scope({ ...scoped, channelId: 'suggestions' }), true);
+assert.equal(scope({ ...scoped, channel: { ...scoped.channel, permissionsFor: () => ({ has: () => false }) } }), false);
+assert.equal(scope({ ...scoped, channel: { ...scoped.channel, permissionsFor: () => { throw Error('unavailable'); } } }), false);
+assert.equal(scope({ ...scoped, guild: { roles: { cache: new Map() } } }), false);
+assert.equal(createScamChannelScope({ communityEnabled: false })(scoped), false);
+assert.equal(scope({ ...scoped, guildId: 'another' }), false);
+for (const content of [mintScam, 'https://openn02.unaux.com/path?x=1', 'openn02.unaux.com']) {
+  assert.match(classifyScamTest({ ...base, content }), /不安全鑄造網站/);
+}
+for (const content of ['https://opensea.io/', 'https://other.unaux.com/', 'https://openn02.unaux.com.example.com/', 'https://example.com/openn02.unaux.com']) {
+  assert.equal(classifyScamTest({ ...base, content }), null, content);
+}
+for (const channelId of [base.channelId, '1548950663008878683', '1541307245311164496']) {
+  let removed = false, notice;
+  const message = { ...base, channelId, content: mintScam, delete: async () => { removed = true; } };
+  const options = { inScope: () => true, checkLinks: async () => { throw Error('must not wait for DNS'); }, getModChannel: async () => ({ send: async value => { notice = value; } }) };
+  await createScamTestHandler(options)(message);
+  assert.equal(removed, true);
+  assert.match(notice.content, /不安全鑄造網站/);
+  assert.match(notice.content, /已刪除原始/);
+  removed = false; notice = undefined;
+  await createScamUpdateHandler(options)({ content: 'old' }, message);
+  assert.equal(removed, true);
+  assert.match(notice.content, /不安全鑄造網站/);
+}
+for (const member of [verifiedMember(['1571738627460038736']), verifiedMember([], true)]) {
+  let removed = false, notice;
+  const message = { ...base, member, content: mintScam, delete: async () => { removed = true; } };
+  await createScamTestHandler({ getModChannel: async () => ({ send: async value => { notice = value; } }) })(message);
+  assert.equal(removed, false, 'MOD and administrators must never have messages deleted');
+  assert.match(notice.content, /由mod發送因此保留/);
+}
+{
+  let removed = false, notice;
+  const message = { ...base, member: null, guild: { members: { fetch: async () => { throw Error('offline'); } } }, content: mintScam, delete: async () => { removed = true; } };
+  await createScamTestHandler({ getModChannel: async () => ({ send: async value => { notice = value; } }) })(message);
+  assert.equal(removed, false);
+  assert.match(notice.content, /無法確認發文者身分/);
+}
 const verifiedMessage = { ...base, content: 'https://example.com', member: verifiedMember(['1547133122343084043']) };
 assert.deepEqual(splitLinks('**https://example.com**').hosts, ['example.com']);
 assert.equal(await isRestrictedVerifiedLink({ ...verifiedMessage, content: '**https://example.com**' }, 'trial'), true);
@@ -122,7 +167,7 @@ for (const member of [verifiedMember(['1571738627460038736']), verifiedMember([]
   assert.equal(removed,false,'MOD and admin classified links require review, not deletion');
   assert.match(notices.at(-1).content,/未刪除/);
   await createScamTestHandler(opts)({...message,content:'http://discord.gg/complaint'});
-  assert.equal(removed,true,'explicit blocked invite remains blocked for MOD and admin');
+  assert.equal(removed,false,'MOD and admin messages must remain even for a blocked invite');
 }
 let unknownDeleted=false, unknownNotices=[];
 await createScamTestHandler({inScope:()=>true,getModChannel:async()=>({send:async value=>unknownNotices.push(value)}),checkLinks:async()=>({reason:null,unavailable:false})})({...base,member:null,guild:{members:{fetch:async()=>{throw Error('offline');}}},content:announcement,delete:async()=>{unknownDeleted=true;}});
