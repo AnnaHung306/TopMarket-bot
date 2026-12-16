@@ -7,10 +7,10 @@ import {recoverGiveawayMessage} from './giveaway-message-recovery.mjs';
 const DAY=86400000;
 const snowflake=/^\d{17,20}$/;
 export const ownedListCommand=new SlashCommandBuilder().setName('giveaway-list').setDescription('查詢指定日期的 Giveaway 報名與取消紀錄（僅 MOD）').setDefaultMemberPermissions(0).addStringOption(o=>o.setName('date').setDescription('活動日期 YYYY-MM-DD（台灣時間）').setRequired(true));
-const button=(day,disabled=false)=>[new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`owned-giveaway:${day}:join`).setLabel('🎉 參加抽獎').setStyle(ButtonStyle.Primary).setDisabled(disabled))];
-function content(day,commitment) {
+const button=(day,disabled=false,commitment=null)=>[new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`owned-giveaway:${day}:join${commitment ? ':'+commitment : ''}`).setLabel('🎉 參加抽獎').setStyle(ButtonStyle.Primary).setDisabled(disabled))];
+function content(day) {
   const {start,end}=eventTimes(day,'giveaway');
-  return `🎉 **GIVEAWAY** 🎉\n\n**2U × 2 位**\n開始：<t:${Math.floor(start/1000)}:F>\n截止並開獎：<t:${Math.floor(end/1000)}:F>\n\n**參加方式：**本場期間在 Group Chat 文字頻道累積 20 則發言後，點下方按鈕報名。討論串與機器人訊息不計；MOD 也須符合發言條件。\n禁止無意義刷頻，MOD 可取消當日兩項活動資格；發現刷頻可 tag MOD 檢舉。\n09:00 至 10:00 不計發言；週末不開新場，週五場週六開獎。\n每人僅能報名一次，抽出兩名不同得獎者，每人 2U，由 MOD 人工發放；問題請開 ticket 並附上活動與時間。\n\n抽獎承諾（SHA-256）：\`${commitment}\``;
+  return `🎉 **GIVEAWAY** 🎉\n\n**2U × 2 位**\n開始：<t:${Math.floor(start/1000)}:F>\n截止並開獎：<t:${Math.floor(end/1000)}:F>`;
 }
 export function createOwnedGiveaway({sql,incidentSql=sql,guildId,channelId,modChannelId,moderatorRoleId,unverifiedRoleId,enabledFrom,eligible,preflight,send,botId,canOpen=()=>true,now=Date.now,logger=console}) {
   if(!isActivityDay(enabledFrom) || ![guildId,channelId,modChannelId,moderatorRoleId].every(id=>snowflake.test(id||''))) throw Error('GIVEAWAY_OWNED_CONFIG_INVALID');
@@ -27,8 +27,8 @@ export function createOwnedGiveaway({sql,incidentSql=sql,guildId,channelId,modCh
       const announcement=await send(channel,{content:`🎉 **Giveaway 抽獎**\n\n${activityRules(day,'giveaway')}`},`owned-rules:${day}`);
       await sql`UPDATE daily_owned_giveaways SET announcement_id=${announcement.id} WHERE day=${day} AND announcement_id IS NULL AND state='open'`;
     }
-    const embed=new EmbedBuilder().setColor(0xf7a723).setDescription(content(day,event.commitment));
-    const msg=await send(channel,{content:`🎉 **GIVEAWAY** 🎉\n${day}`,embeds:[embed],components:button(day)},`owned-open:${day}`);
+    const embed=new EmbedBuilder().setColor(0xf7a723).setDescription(content(day));
+    const msg=await send(channel,{content:`🎉 **GIVEAWAY** 🎉\n${day}`,embeds:[embed],components:button(day,false,event.commitment)},`owned-open:${day}`);
     await sql`UPDATE daily_owned_giveaways SET message_id=${msg.id} WHERE day=${day} AND message_id IS NULL AND state='open'`;
   }
   async function close(day,channel,modChannel) {

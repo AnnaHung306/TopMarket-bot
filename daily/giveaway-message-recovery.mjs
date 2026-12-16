@@ -11,7 +11,10 @@ export async function recoverGiveawayMessage({channel,day,commitment,botId}) {
       if(message.author?.id!==botId || message.content!==expected) continue;
       const description=message.embeds?.[0]?.description || '';
       const buttons=(message.components || []).flatMap(row=>row.components || []);
-      if(!description.includes(`\`${commitment}\``) || !buttons.some(item=>(item.customId || item.custom_id)===`owned-giveaway:${day}:join`)) throw Error('GIVEAWAY_RECOVERY_MESSAGE_MISMATCH');
+      const ids=buttons.map(item=>item.customId || item.custom_id);
+      const legacy=description.includes(`\`${commitment}\``) && ids.includes(`owned-giveaway:${day}:join`);
+      const compact=ids.includes(`owned-giveaway:${day}:join:${commitment}`);
+      if(!legacy && !compact) throw Error('GIVEAWAY_RECOVERY_MESSAGE_MISMATCH');
       if(found && found.id!==message.id) throw Error('GIVEAWAY_RECOVERY_MULTIPLE_MESSAGES');
       found=message;
     }
