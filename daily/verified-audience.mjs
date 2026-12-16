@@ -2,9 +2,9 @@ import {PermissionFlagsBits} from 'discord.js';
 
 // The gateway's memberCount is a cached value. It cannot prove that a REST
 // list is incomplete. Require two complete consecutive REST walks to agree
-// on every member ID and role set. Even a short page requires a final empty
+// on every member ID and each caller's security check. Even a short page requires a final empty
 // page; unstable or malformed walks fail closed.
-async function snapshot(guild) {
+async function snapshot(guild,memberKey) {
   const result=new Map();
   let after;
   for(let page=0;page<100;page++) {
@@ -19,7 +19,7 @@ async function snapshot(guild) {
       if(!member?.roles?.cache || typeof member.roles.cache.keys!=='function' || !/^\d+$/.test(member.id||'') || result.has(member.id) || (after && BigInt(member.id)<=BigInt(after))) throw Error('DAILY_MEMBER_SCAN_INCOMPLETE');
       const roles=[...member.roles.cache.keys()];
       if(roles.some(id=>typeof id!=='string')) throw Error('DAILY_MEMBER_SCAN_INCOMPLETE');
-      result.set(member.id,{member,roles:JSON.stringify(roles.sort())});
+      result.set(member.id,{member,key:memberKey(member)});
       if(!highest || BigInt(member.id)>BigInt(highest)) highest=member.id;
     }
     if(!highest || (after && BigInt(highest)<=BigInt(after))) throw Error('DAILY_MEMBER_SCAN_INCOMPLETE');
@@ -30,16 +30,19 @@ async function snapshot(guild) {
 
 function sameSnapshot(first,second) {
   if(first.size!==second.size) return false;
-  for(const [id,item] of first) if(second.get(id)?.roles!==item.roles) return false;
+  for(const [id,item] of first) {
+    const other=second.get(id);
+    if(!other || other.key!==item.key) return false;
+  }
   return true;
 }
 
 // A complete, stable inventory is required before any permission or role
 // reconciliation. One new pair is allowed if members change during the walk.
-export async function stableMemberInventory(guild) {
+export async function stableMemberInventory(guild,memberKey) {
   let stable;
   for(let attempt=0;attempt<2;attempt++) {
-    const first=await snapshot(guild),second=await snapshot(guild);
+    const first=await snapshot(guild,memberKey),second=await snapshot(guild,memberKey);
     if(sameSnapshot(first,second)) {stable=second;break;}
     if(attempt===1) throw Error(`DAILY_MEMBER_SCAN_INCOMPLETE first=${first.size} second=${second.size} gateway=${guild.memberCount ?? 'unknown'}`);
   }
@@ -47,7 +50,15 @@ export async function stableMemberInventory(guild) {
 }
 
 export async function assertUnverifiedCannotView({guild,channel,unverifiedRoleId,verifiedRoleId}) {
-  const stable=await stableMemberInventory(guild);
+  const view=PermissionFlagsBits.ViewChannel;
+  const stable=await stableMemberInventory(guild,member=>{
+    if(!member.roles.cache.has(unverifiedRoleId)) return 'outside-check';
+    // Other roles still matter if they alter actual access, e.g. Administrator.
+    return JSON.stringify([
+      Boolean(verifiedRoleId && member.roles.cache.has(verifiedRoleId)),
+      channel.permissionsFor(member)?.has(view)===false,
+    ]);
+  });
   for(const item of stable.values()) {
     let member=item;
     if(verifiedRoleId && member.roles.cache.has(verifiedRoleId) && member.roles.cache.has(unverifiedRoleId)) {

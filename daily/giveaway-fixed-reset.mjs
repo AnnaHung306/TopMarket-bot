@@ -66,7 +66,7 @@ export async function resetFixedGiveawayRole({guild,sql,roleId,enabledFrom,owner
   }
   const role=await guild.roles.fetch(roleId);
   if(!role || !guild.members.me?.permissions.has(PermissionFlagsBits.ManageRoles) || role.position>=guild.members.me.roles.highest.position) throw Error('DAILY_GIVEAWAY_ROLE_NOT_MANAGEABLE');
-  const all=await stableMemberInventory(guild);
+  const all=await stableMemberInventory(guild,member=>member.roles.cache.has(roleId));
   if([...all.values()].some(member=>!member.roles?.cache)) throw Error('DAILY_GIVEAWAY_MEMBER_ROLES_UNAVAILABLE');
   const holders=[...all.values()].filter(member=>member.roles?.cache?.has(roleId));
   if(holders.some(member=>!member.manageable)) throw Error('DAILY_GIVEAWAY_ROLE_HOLDER_NOT_MANAGEABLE');
