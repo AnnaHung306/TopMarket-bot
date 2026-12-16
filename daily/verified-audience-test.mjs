@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {Collection,PermissionFlagsBits} from 'discord.js';
-import {assertUnverifiedCannotView} from './verified-audience.mjs';
+import {assertUnverifiedCannotView,stableMemberInventory} from './verified-audience.mjs';
 
 const unverified='unverified',verified='verified';
 const member=(id,roles)=>({id,roles:{cache:new Set(roles)}});
@@ -37,7 +37,7 @@ await assertUnverifiedCannotView({guild:short,channel,unverifiedRoleId:unverifie
 const duplicate={memberCount:2,members:{list:async()=>new Collection([[normal.id,normal]])}};
 await assert.rejects(assertUnverifiedCannotView({guild:duplicate,channel,unverifiedRoleId:unverified}),/DAILY_MEMBER_SCAN_INCOMPLETE/);
 
-// Members and all their roles must agree across two independent scans.
+// Member IDs and the permissions relevant to this check must agree.
 let walk=0,current=[];
 const changing={memberCount:2,members:{list:async({after})=>{
   if(!after) {walk++;current=walk===1?[normal]:[safe,normal];}
@@ -67,6 +67,31 @@ changing.members.list=async({after})=>{
 };
 await assert.rejects(assertUnverifiedCannotView({guild:changing,channel,unverifiedRoleId:unverified}),/DAILY_MEMBER_SCAN_INCOMPLETE/);
 assert.equal(walk,4,'role changes are detected even if member counts match');
+
+walk=0;
+changing.members.list=async({after})=>{
+  if(!after) {
+    walk++;
+    current=[member('1',[unverified,`xp-${walk}`]),member('2',[verified,`xp-${walk}`])];
+  }
+  return pageOf(current,after);
+};
+await assertUnverifiedCannotView({guild:changing,channel,unverifiedRoleId:unverified,verifiedRoleId:verified});
+assert.equal(walk,2,'experience roles with no effect on access do not restart the scan');
+const xpCanView={permissionsFor:m=>({has:()=>m.roles.cache.has('xp-4')||m.roles.cache.has('xp-6')})};
+await assert.rejects(assertUnverifiedCannotView({guild:changing,channel:xpCanView,unverifiedRoleId:unverified,verifiedRoleId:verified}),/DAILY_MEMBER_SCAN_INCOMPLETE/);
+assert.equal(walk,6,'roles that alter Unverified access are still checked');
+
+walk=0;
+const roleKey=m=>m.roles.cache.has('activity-role');
+await stableMemberInventory(changing,roleKey);
+assert.equal(walk,2,'experience roles do not interrupt eligibility-role resets');
+walk=0;
+changing.members.list=async({after})=>{
+  if(!after) current=[member('1',++walk%2?[]:['activity-role'])];
+  return pageOf(current,after);
+};
+await assert.rejects(stableMemberInventory(changing,roleKey),/DAILY_MEMBER_SCAN_INCOMPLETE/);
 
 // Only an overlapping verified/unverified role is removed, followed by a
 // fresh check; failed reconciliation never authorizes the channel.

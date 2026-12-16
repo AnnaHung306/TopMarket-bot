@@ -23,7 +23,7 @@ export function createRumbleQualification({guildId,roleId,giveawayRoleId,categor
       if(!role || !guild.members.me?.permissions.has(PermissionFlagsBits.ManageRoles) || role.position>=guild.members.me.roles.highest.position) throw Error('RUMBLE_ROLE_NOT_MANAGEABLE');
       const [reset]=await sql`SELECT completed_at FROM daily_rumble_role_resets WHERE role_id=${roleId} AND reset_day=${resetDay}`;
       if(!reset) {
-        const all=await inventory(guild);
+        const all=await inventory(guild,member=>member.roles.cache.has(roleId));
         const members=[...all.values()];
         if(members.some(member=>!member.roles?.cache)) throw Error('RUMBLE_MEMBER_ROLES_UNAVAILABLE');
         const holders=members.filter(member=>member.roles.cache.has(roleId));
