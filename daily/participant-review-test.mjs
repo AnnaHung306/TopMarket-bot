@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { quizParticipantIncidents, reviewPages } from './participant-review.mjs';
+import { quizParticipantIncidents, giveawayParticipantIncidents, reviewPages } from './participant-review.mjs';
 
 let captured;
 const sql = () => [{user_id:'101'},{user_id:'102'}];
@@ -11,5 +11,11 @@ assert.deepEqual(rows[1],{user_id:'102',warnings:0,pending:0});
 await assert.rejects(quizParticipantIncidents(()=>[],{guildId:'guild',day:'2026-11-20',start:0,end:1000,incidentSql:()=>{throw Error('store unavailable');}}),/store unavailable/);
 assert.match(reviewPages('2026-11-20',rows,1000)[0],/<@101>：2 次提示（1 次待審核）/);
 assert.match(reviewPages('2026-11-20',[],1000)[0],/目前沒有參賽者/);
+let entryQuery;
+const give=await giveawayParticipantIncidents((parts)=>{entryQuery=parts.join('?');return [{user_id:'101'}];},{guildId:'guild',day:'2026-11-20',start:0,end:1000,incidentSql});
+assert.match(entryQuery,/daily_owned_giveaway_entries/);
+assert.match(entryQuery,/entered_at IS NOT NULL AND cancelled_by IS NULL/);
+assert.match(reviewPages('2026-11-20',give,1000,'Giveaway')[0],/Giveaway參賽者疑似刷頻統計/);
+assert.throws(()=>reviewPages('2026-11-20',[],1000,'invalid'),/DAILY_REVIEW_ACTIVITY_INVALID/);
 assert.ok(reviewPages('2026-11-20',Array.from({length:200},(_,i)=>({user_id:String(i),warnings:0,pending:0})),1000).every(page=>page.length<=1800));
 console.log('participant review tests passed');

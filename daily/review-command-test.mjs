@@ -23,7 +23,7 @@ assert.match(wrongChannel.calls[0][1].content,/僅限 MOD/);
 assert.equal(queries,0);
 const unavailable=interaction([role],modChannel,'giveaway');
 await daily.handle(unavailable);
-assert.match(unavailable.calls[0][1].content,/尚無法取得/);
+assert.match(unavailable.calls[0][1].content,/尚未啟用自家 Giveaway 名單/);
 assert.equal(queries,0);
 const authorized=interaction([role]);
 await daily.handle(authorized);

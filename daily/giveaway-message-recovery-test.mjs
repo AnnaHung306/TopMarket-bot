@@ -1,0 +1,36 @@
+import assert from 'node:assert/strict';
+import {Collection} from 'discord.js';
+import {recoverGiveawayMessage} from './giveaway-message-recovery.mjs';
+import {createOwnedGiveaway} from './giveaway-owned.mjs';
+import {eventTimes} from './time.mjs';
+
+const day='2030-01-07',botId='10000000000000001',commitment='a'.repeat(64);
+const message={id:'10000000000000002',author:{id:botId},content:`🎉 **GIVEAWAY** 🎉\n${day}`,createdTimestamp:Date.parse('2030-01-07T03:00:00Z'),embeds:[{description:`抽獎承諾：\`${commitment}\``}],components:[{components:[{customId:`owned-giveaway:${day}:join`}]}]};
+const channel=items=>({messages:{fetch:async()=>new Collection(items.map(m=>[m.id,m]))}});
+assert.equal((await recoverGiveawayMessage({channel:channel([message]),day,commitment,botId})).id,message.id);
+assert.equal(await recoverGiveawayMessage({channel:channel([{...message,author:{id:'10000000000000003'}}]),day,commitment,botId}),null);
+await assert.rejects(recoverGiveawayMessage({channel:channel([{...message,embeds:[{description:'other'}]}]),day,commitment,botId}),/MISMATCH/);
+await assert.rejects(recoverGiveawayMessage({channel:channel([message,{...message,id:'10000000000000004'}]),day,commitment,botId}),/MULTIPLE/);
+await assert.rejects(recoverGiveawayMessage({channel:{messages:{fetch:async()=>{throw Error('history unavailable');}}},day,commitment,botId}),/history unavailable/);
+const filler=Array.from({length:100},(_,i)=>({...message,id:String(20000000000000000n+BigInt(i)),content:'其他訊息'}));
+let pages=0;
+const paged={messages:{fetch:async({before})=>{pages++;return before?new Collection([[message.id,message]]):new Collection(filler.map(m=>[m.id,m]));}}};
+assert.equal((await recoverGiveawayMessage({channel:paged,day,commitment,botId})).id,message.id);
+assert.equal(pages,2,'a complete second page is inspected');
+const repeated={messages:{fetch:async()=>new Collection(filler.map(m=>[m.id,m]))}};
+await assert.rejects(recoverGiveawayMessage({channel:repeated,day,commitment,botId}),/HISTORY_LIMIT/);
+let alert=0,drawAttempted=false;
+const sql=async(parts)=>{
+  const q=parts.join('?').replace(/\s+/g,' ').trim();
+  if(q.startsWith('SELECT day FROM daily_owned_giveaways')) return [{day}];
+  if(q.startsWith('SELECT message_id,commitment')) return [{message_id:null,commitment}];
+  if(q.startsWith('UPDATE daily_owned_giveaways SET message_id')) return [];
+  if(q.startsWith('SELECT message_id FROM daily_owned_giveaways')) return [{message_id:'10000000000000009'}];
+  if(q.includes("SET state='frozen'")) drawAttempted=true;
+  throw Error(`unexpected query ${q}`);
+};
+const service=createOwnedGiveaway({sql,guildId:botId,channelId:'10000000000000002',modChannelId:'10000000000000003',moderatorRoleId:'10000000000000004',botId:()=>botId,enabledFrom:day,eligible:async()=>true,preflight:async()=>{},send:async()=>{},now:()=>eventTimes(day,'giveaway').end+60000,logger:{error:()=>{}}});
+await service.tick({channel:channel([message]),modChannel:{send:async()=>{alert++;}}});
+assert.equal(drawAttempted,false,'a concurrent conflicting message ID cannot lead to a draw');
+assert.equal(alert,1,'moderators are notified of a recovery conflict');
+console.log('giveaway recovery finds only the unique matching bot message and fails closed');

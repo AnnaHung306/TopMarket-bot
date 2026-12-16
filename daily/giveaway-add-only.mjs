@@ -3,7 +3,7 @@ import {giveawayCountWindow} from './giveaway-count-window.mjs';
 
 // Repair an in-progress day's grants without touching any existing role or
 // giveaway entry. A complete channel scan is required before any mutation.
-export async function grantQualifiedAddOnly({guild,sql,roleId,categoryId,unverifiedRoleId=null,onlyChannelId=null,now=Date.now,collect,recordGrant=null}) {
+export async function grantQualifiedAddOnly({guild,sql,roleId,categoryId,unverifiedRoleId=null,onlyChannelId=null,now=Date.now,collect,recordGrant=null,isCancelled=null}) {
   if(typeof collect!=='function') throw Error('DAILY_GIVEAWAY_SCANNER_REQUIRED');
   const timestamp=now(), window=giveawayCountWindow(timestamp);
   if(!window) throw Error('DAILY_GIVEAWAY_OUTSIDE_ACTIVE_WINDOW');
@@ -15,7 +15,7 @@ export async function grantQualifiedAddOnly({guild,sql,roleId,categoryId,unverif
   for(const userId of new Set(userIds)) {
     if(!/^\d{17,20}$/.test(userId)) throw Error('DAILY_GIVEAWAY_MEMBER_ID_INVALID');
     if(now()>=end) throw Error('DAILY_GIVEAWAY_WINDOW_ENDED_DURING_GRANTS');
-    const [cancelled]=await sql`SELECT 1 FROM daily_disqualifications WHERE day=${day} AND kind='giveaway' AND user_id=${userId}`;
+    const cancelled=isCancelled ? await isCancelled({day,userId}) : (await sql`SELECT 1 FROM daily_disqualifications WHERE day=${day} AND kind='giveaway' AND user_id=${userId}`)[0];
     if(cancelled){results.skipped++;continue;}
     let member;
     try { member=await guild.members.fetch({user:userId,force:true}); }
