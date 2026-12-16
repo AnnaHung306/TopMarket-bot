@@ -23,6 +23,7 @@ export { eventTimes } from './time.mjs';
 
 const EPHEMERAL = MessageFlags.Ephemeral;
 const DAY = 86400000;
+const QUIZ_CLICK_COOLDOWN = 2000;
 const snowflake = /^\d{17,20}$/;
 const nonceFor = value => createHash('sha256').update(value).digest('hex').slice(0, 24);
 const ids = (name, value) => { if (!snowflake.test(value || '')) throw Error(`${name} must be a Discord ID`); return value; };
@@ -84,6 +85,7 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
   let timer, qualificationTimer, rumbleTimer, qualificationPending=false, rumblePending=false, ticking = false, lastSnapshotPruneDay = null, lastGiveawayPruneDay = null, lastGiveawayBlockedNotice = 0;
   const checkAudience=singleFlight(assertUnverifiedCannotView);
   const locks = new Map();
+  const quizClicks = new Map();
   async function locked(key, task) {
     const previous = locks.get(key) || Promise.resolve();
     let release;
@@ -426,6 +428,21 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
     if (kind !== 'quiz' || interaction.channelId !== channelId) return;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(midnight(day)) || dateKey(midnight(day)) !== day || !['join','answer'].includes(action)) return interaction.reply({content:'此答題按鈕已過期或無效，請使用當前活動貼文。',flags:EPHEMERAL});
     if (action === 'answer' && (ownerId !== interaction.user.id || !snowflake.test(sourceId || '') || !['A','B','C','D'].includes(answer))) return interaction.reply({content:'這個選項不屬於你的答題畫面。',flags:EPHEMERAL});
+    const key = `${interaction.user.id}:${interaction.message.id}`;
+    if ((quizClicks.get(key) ?? 0) > now()) return interaction.deferUpdate();
+    quizClicks.set(key, Infinity);
+    try {
+      return await handleQuizClick(interaction, {kind,day,action,sourceId,answer});
+    } finally {
+      // Keep the guard briefly after the reply to absorb clicks already in transit.
+      const expiresAt = now() + QUIZ_CLICK_COOLDOWN;
+      quizClicks.set(key, expiresAt);
+      setTimeout(() => {
+        if (quizClicks.get(key) === expiresAt) quizClicks.delete(key);
+      }, QUIZ_CLICK_COOLDOWN).unref();
+    }
+  }
+  async function handleQuizClick(interaction, {kind,day,action,sourceId,answer}) {
     if (action === 'answer') await interaction.deferUpdate();
     else await interaction.deferReply({flags:EPHEMERAL});
     const time = now(), {start,end} = eventTimes(day,kind);
