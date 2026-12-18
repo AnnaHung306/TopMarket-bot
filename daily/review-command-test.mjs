@@ -9,9 +9,9 @@ const sql=async parts=>{queries++; const q=parts.join('?'); if(q.includes('FROM 
 const daily=createDailyModule({client:{},sql,env,now:()=>Date.parse('2026-11-20T04:00:00Z')});
 const published=daily.commands.find(c=>c.name==='activity-review');
 assert.equal(published.default_member_permissions,'0');
-function interaction(roles, channelId=modChannel, activity='quiz') {
+function interaction(roles, channelId=modChannel, activity='quiz', day=null) {
   const calls=[];
-  return {guildId:guild,channelId,member:{roles:{cache:new Map(roles.map(r=>[r,true]))}},commandName:'activity-review',isChatInputCommand:()=>true,options:{getString:()=>activity},reply:async x=>calls.push(['reply',x]),deferReply:async x=>calls.push(['defer',x]),editReply:async x=>calls.push(['edit',x]),followUp:async x=>calls.push(['follow',x]),calls};
+  return {guildId:guild,channelId,member:{roles:{cache:new Map(roles.map(r=>[r,true]))}},commandName:'activity-review',isChatInputCommand:()=>true,options:{getString:name=>name==='activity'?activity:day},reply:async x=>calls.push(['reply',x]),deferReply:async x=>calls.push(['defer',x]),editReply:async x=>calls.push(['edit',x]),followUp:async x=>calls.push(['follow',x]),calls};
 }
 const denied=interaction([]);
 await daily.handle(denied);
@@ -31,4 +31,11 @@ assert.equal(authorized.calls[0][0],'defer');
 assert.match(authorized.calls[1][1].content,/1 次提示（1 次待審核）/);
 assert.deepEqual(authorized.calls[1][1].allowedMentions,{parse:[]});
 assert.equal(queries,3);
+const historical=interaction([role],modChannel,'quiz','2026-11-19');
+await daily.handle(historical);
+assert.match(historical.calls[1][1].content,/2026-11-19 每日答題參賽者/);
+assert.deepEqual(historical.calls[1][1].allowedMentions,{parse:[]});
+const invalid=interaction([role],modChannel,'quiz','not-a-date');
+await daily.handle(invalid);
+assert.match(invalid.calls[1][1],/日期無效/);
 console.log('review command access tests passed');

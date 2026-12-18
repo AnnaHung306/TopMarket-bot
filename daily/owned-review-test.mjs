@@ -17,7 +17,7 @@ const incidentSql=async()=>[{user_id:userId,warnings:2,pending:1}];
 const env={DAILY_GUILD_ID:guildId,DAILY_CHANNEL_ID:channelId,DAILY_MOD_CHANNEL_ID:modChannelId,DAILY_GROUP_CATEGORY_ID:categoryId,DAILY_MODERATOR_ROLE_ID:moderatorRoleId,DAILY_BOT_ROLE_ID:botRoleId,DAILY_GIVEAWAY_BOAT_ID:boatId,DAILY_OWNED_GIVEAWAY_START_DAY:day};
 const daily=createDailyModule({client:{},sql,incidentSql,env,now:()=>time});
 function interaction(channel,role) {
-  return {guildId,channelId:channel,member:{roles:{cache:new Map(role?[[moderatorRoleId,true]]:[])}},commandName:'activity-review',options:{getString:()=> 'giveaway'},isButton:()=>false,isChatInputCommand:()=>true,reply:async function(v){this.output=v;},deferReply:async()=>{},editReply:async function(v){this.output=v;}};
+  return {guildId,channelId:channel,member:{roles:{cache:new Map(role?[[moderatorRoleId,true]]:[])}},commandName:'activity-review',options:{getString:name=>name==='activity'?'giveaway':null},isButton:()=>false,isChatInputCommand:()=>true,reply:async function(v){this.output=v;},deferReply:async()=>{},editReply:async function(v){this.output=v;}};
 }
 for(const denied of [interaction(channelId,true),interaction(modChannelId,false)]) {
   await daily.handle(denied);assert.match(denied.output.content,/僅限 MOD/);

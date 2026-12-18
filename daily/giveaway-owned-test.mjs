@@ -51,4 +51,27 @@ await retryService.tick({channel:{},modChannel});
 assert.equal(retries.filter(x=>!x.embeds).length,1,'restarting after post failure does not resend the rules');
 assert.equal(retries.filter(x=>x.embeds).length,2,'the giveaway post is retried');
 assert.equal(event.message_id,ids[4]);
+// A completed Friday giveaway keeps its result and entries without posting a MOD roster.
+const finishedDay='2026-12-18', finishedTime=eventTimes(finishedDay,'giveaway').end+3600000;
+const completed={day:finishedDay,state:'drawn',message_id:ids[4],result:{winners:[ids[3]],candidates:[ids[3]],version:'test',candidateHash:'hash',seed:'seed'},result_message_id:null,button_disabled:false};
+const sentDestinations=[], errors=[];
+const closingSql=async(parts,...v)=>{
+  const q=parts.join('?').replace(/\s+/g,' ').trim();
+  if(q.startsWith('SELECT day FROM daily_owned_giveaways')) return completed.result_message_id && completed.button_disabled ? [] : [{day:finishedDay}];
+  if(q.startsWith('SELECT message_id,commitment FROM daily_owned_giveaways')) return [completed];
+  if(q.startsWith("UPDATE daily_owned_giveaways SET state='frozen'")) return [];
+  if(q.startsWith('SELECT * FROM daily_owned_giveaways')) return [completed];
+  if(q.startsWith('UPDATE daily_owned_giveaways SET result_message_id')) {completed.result_message_id=v[0];return [];}
+  if(q.startsWith('UPDATE daily_owned_giveaways SET button_disabled')) {completed.button_disabled=true;return [];}
+  throw Error(`unexpected query ${q}`);
+};
+const closingChannel={messages:{fetch:async()=>({edit:async()=>{}})}};
+const closingMod={send:async()=>{throw Error('unexpected MOD message');}};
+const closing=createOwnedGiveaway({sql:closingSql,guildId:ids[0],channelId:ids[1],modChannelId:ids[2],moderatorRoleId:ids[3],enabledFrom:finishedDay,eligible:async()=>true,preflight:async()=>{},now:()=>finishedTime,logger:{error:(...e)=>errors.push(e)},send:async(channel)=>{sentDestinations.push(channel);return {id:ids[4]};}});
+await closing.tick({channel:closingChannel,modChannel:closingMod});
+await closing.tick({channel:closingChannel,modChannel:closingMod});
+assert.deepEqual(errors,[]);
+assert.deepEqual(sentDestinations,[closingChannel],'result is posted once and no MOD list is sent');
+assert.equal(completed.button_disabled,true);
+assert.equal(completed.result.candidates[0],ids[3],'stored candidates remain available');
 console.log('owned giveaway entry, duplicate, verification and deadline tests passed');

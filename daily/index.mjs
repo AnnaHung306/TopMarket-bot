@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
-import { dateKey, midnight, eventTimes, isActivityDay, reportTime } from './time.mjs';
+import { dateKey, midnight, eventTimes, isActivityDay } from './time.mjs';
 import { activityRules } from './activity-rules.mjs';
 import { hasMessages } from './eligibility.mjs';
 import { initializeSnapshots, pruneSnapshots, refreshScheduledSnapshots, eligibleWithSnapshot } from './message-snapshot.mjs';
@@ -17,7 +17,7 @@ import { assertActivityChannelPolicy } from './channel-policy.mjs';
 import { assertUnverifiedCannotView } from './verified-audience.mjs';
 import { singleFlight } from './single-flight.mjs';
 import { createOwnedGiveaway,ownedListCommand } from './giveaway-owned.mjs';
-import { cancelOwnedGiveaway,pruneOwnedGiveaways } from './giveaway-store.mjs';
+import { cancelOwnedGiveaway } from './giveaway-store.mjs';
 import { submitQuizAnswer } from './quiz-store.mjs';
 export { eventTimes } from './time.mjs';
 
@@ -40,7 +40,8 @@ const command = new SlashCommandBuilder().setName('dailyquiz').setDescription('�
 const reviewCommand = new SlashCommandBuilder().setName('activity-review').setDescription('查看本場參賽者的疑似刷頻統計（僅 MOD）')
   .setDefaultMemberPermissions(0)
   .addStringOption(o => o.setName('activity').setDescription('活動').setRequired(true)
-    .addChoices({ name:'每日答題', value:'quiz' }, { name:'Giveaway', value:'giveaway' }));
+    .addChoices({ name:'每日答題', value:'quiz' }, { name:'Giveaway', value:'giveaway' }))
+  .addStringOption(o => o.setName('date').setDescription('活動開始日期 YYYY-MM-DD（台灣時間，選填）'));
 
 export function createDailyModule({ client, sql, incidentSql = sql, env = process.env, now = Date.now, logger = console, privateTestChannelId = null, privateTestStart = null }) {
   const guildId = ids('DAILY_GUILD_ID', env.DAILY_GUILD_ID);
@@ -82,7 +83,7 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
     channelIds: groupChannelIds, categoryId: groupCategoryId, client, sql, now,
     checkEligibility: ({guild,userId,start,end,required}) => eligible(guild,userId,required,end,start),
   }) : null;
-  let timer, qualificationTimer, rumbleTimer, qualificationPending=false, rumblePending=false, ticking = false, lastSnapshotPruneDay = null, lastGiveawayPruneDay = null, lastGiveawayBlockedNotice = 0;
+  let timer, qualificationTimer, rumbleTimer, qualificationPending=false, rumblePending=false, ticking = false, lastSnapshotPruneDay = null, lastGiveawayBlockedNotice = 0;
   const checkAudience=singleFlight(assertUnverifiedCannotView);
   const locks = new Map();
   const quizClicks = new Map();
@@ -225,34 +226,8 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
       const message = await channel.messages.fetch(event.message_id);
       await message.edit({ components: joinButton(event.day, event.kind, true) });
     }
-    if (now() >= reportTime(event.day,event.kind) && !event.mod_result_message_id) {
-      const winners = event.result.winners.map(id => `<@${id}>（Discord ID: ${id}）：2U`).join('\n') || '本場無得獎者';
-      if (!event.mod_notice) {
-        const {start, end} = eventTimes(event.day, event.kind);
-        const incidents = await quizParticipantIncidents(sql, { guildId, day:event.day, start, end, incidentSql });
-        const lines = incidents.map(x => `<@${x.user_id}>：${x.warnings} 次提示（${x.pending} 次待審核）`);
-        if (!lines.length) lines.push('本場沒有疑似刷頻提示紀錄。');
-        const pages = [`<@&${moderatorRoleId}> 🏆 **${event.day} 每日答題發獎清單**\n${winners}\n請提供並核對得獎者的 Discord 與綁定錢包資訊，再由 MOD 處理發獎。\n\n**疑似刷頻提示統計（供 MOD 審核，不自動取消資格）**`];
-        for (const line of lines) {
-          const last = pages.length - 1;
-          if (pages[last].length + line.length + 1 > 1800) pages.push(`**${event.day} 疑似刷頻提示統計（續）**`);
-          pages[pages.length - 1] += `\n${line}`;
-        }
-        const [saved] = await sql`UPDATE daily_events SET mod_notice=${JSON.stringify(pages)}::jsonb WHERE day=${event.day} AND kind=${event.kind} AND mod_notice IS NULL RETURNING mod_notice`;
-        if (saved) event.mod_notice = saved.mod_notice;
-        else [event] = await sql`SELECT * FROM daily_events WHERE day=${event.day} AND kind=${event.kind}`;
-      }
-      for (let page = 0; page < event.mod_notice.length; page++) {
-        const [sent] = await sql`SELECT message_id FROM daily_mod_notice_pages WHERE day=${event.day} AND kind=${event.kind} AND page=${page}`;
-        if (!sent) {
-          const msg = await send(modChannel, { content: event.mod_notice[page], allowedMentions: { roles: page === 0 ? [moderatorRoleId] : [], users: [] } }, `mod-result:${page}:${event.kind}:${event.day}`);
-          await sql`INSERT INTO daily_mod_notice_pages(day,kind,page,message_id) VALUES (${event.day},${event.kind},${page},${msg.id}) ON CONFLICT DO NOTHING`;
-        }
-      }
-      const [first] = await sql`SELECT message_id FROM daily_mod_notice_pages WHERE day=${event.day} AND kind=${event.kind} AND page=0`;
-      await sql`UPDATE daily_events SET mod_result_message_id=${first.message_id} WHERE day=${event.day} AND kind=${event.kind} AND mod_result_message_id IS NULL`;
-    }
   }
+
   async function tick() {
     if (ticking) return;
     ticking = true;
@@ -266,37 +241,13 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
           catch (error) { logger.error('DAILY_SNAPSHOT_RETENTION_FAILED',error); }
         }
       }
-      if (ownedGiveaway && dateKey(now())!==lastGiveawayPruneDay) {
-        try { await pruneOwnedGiveaways(sql,now()); lastGiveawayPruneDay=dateKey(now()); }
-        catch(error) { logger.error('DAILY_GIVEAWAY_RETENTION_FAILED',error); }
-      }
       const { guild, channel, modChannel } = await guildAndChannel();
       const time = now();
       if(ownedGiveaway) {
         try { await ownedGiveaway.tick({channel,modChannel}); }
         catch(error) {logger.error('DAILY_OWNED_GIVEAWAY_TICK_FAILED',error);}
       }
-      for (const event of await sql`SELECT * FROM daily_events WHERE kind='quiz' AND result IS NULL AND message_id IS NOT NULL`) {
-        const {start,end} = eventTimes(event.day,'quiz');
-        if (time >= end - 15 * 60000 && time < end) {
-          if (!event.review_notice) {
-            const rows = await quizParticipantIncidents(sql, {guildId,day:event.day,start,end:time,incidentSql});
-            const pages = reviewPages(event.day,rows,time);
-            pages[0] = `<@&${moderatorRoleId}> ⏰ 預計於 <t:${Math.floor(end/1000)}:t> 結算，請先審核。\n${pages[0]}`;
-            const [saved] = await sql`UPDATE daily_events SET review_notice=${JSON.stringify(pages)}::jsonb WHERE day=${event.day} AND kind='quiz' AND result IS NULL AND review_notice IS NULL RETURNING review_notice`;
-            if (saved) event.review_notice = saved.review_notice;
-            else [event.review_notice] = (await sql`SELECT review_notice FROM daily_events WHERE day=${event.day} AND kind='quiz'`).map(row => row.review_notice);
-          }
-          for (let page=0; page<event.review_notice.length; page++) {
-            const [sent] = await sql`SELECT message_id FROM daily_review_notice_pages WHERE day=${event.day} AND kind='quiz' AND page=${page}`;
-            if (!sent) {
-              const msg = await send(modChannel,{content:event.review_notice[page],allowedMentions:{roles:page === 0 ? [moderatorRoleId] : [],users:[]}},`review:${page}:quiz:${event.day}`);
-              await sql`INSERT INTO daily_review_notice_pages(day,kind,page,message_id) VALUES (${event.day},'quiz',${page},${msg.id}) ON CONFLICT DO NOTHING`;
-            }
-          }
-        }
-      }
-      for (const event of await sql`SELECT * FROM daily_events WHERE kind = 'quiz' AND (result_message_id IS NULL OR result IS NULL OR (mod_result_message_id IS NULL AND day >= (SELECT value FROM daily_settings WHERE key='mod_notice_start_day')))` ) {
+      for (const event of await sql`SELECT * FROM daily_events WHERE kind = 'quiz' AND (result_message_id IS NULL OR result IS NULL)` ) {
         if (time >= eventTimes(event.day,event.kind).end) await locked(`${event.kind}:${event.day}`, () => close(event, channel, modChannel));
       }
       for (const day of [dateKey(time-DAY),dateKey(time)]) for (const kind of ['quiz']) {
@@ -400,15 +351,17 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
       if(activity==='giveaway' && (!ownedGiveaway || dateKey(now())<ownedStartDay)) return interaction.reply({content:'目前尚未啟用自家 Giveaway 名單。',flags:EPHEMERAL});
       await interaction.deferReply({flags:EPHEMERAL});
       const time=now();
-      const day=[dateKey(time-DAY),dateKey(time)].find(d => isActivityDay(d) && time >= eventTimes(d,activity).start && time < eventTimes(d,activity).end);
-      if (!day) return interaction.editReply('目前沒有進行中的活動。');
+      const requestedDay=interaction.options.getString('date');
+      if (requestedDay && (!/^\d{4}-\d{2}-\d{2}$/.test(requestedDay) || !Number.isFinite(midnight(requestedDay)) || dateKey(midnight(requestedDay))!==requestedDay || !isActivityDay(requestedDay) || eventTimes(requestedDay,activity).start>time)) return interaction.editReply('日期無效或活動尚未開始。');
+      const day=requestedDay || [dateKey(time-DAY),dateKey(time)].find(d => isActivityDay(d) && time >= eventTimes(d,activity).start && time < eventTimes(d,activity).end);
+      if (!day) return interaction.editReply('目前沒有進行中的活動；可指定過去的活動開始日期查詢。');
       try {
         const [event]=activity==='quiz' ? await sql`SELECT message_id,result FROM daily_events WHERE day=${day} AND kind='quiz'`
           : await sql`SELECT message_id,state FROM daily_owned_giveaways WHERE day=${day}`;
-        if(!event?.message_id || (activity==='quiz' ? event.result : event.state!=='open')) return interaction.editReply('無法確認本場活動正在進行。');
-        const params={guildId,day,start:eventTimes(day,activity).start,end:time,incidentSql};
+        if(!event?.message_id) return interaction.editReply('找不到該日的活動紀錄。');
+        const params={guildId,day,start:eventTimes(day,activity).start,end:Math.min(time,eventTimes(day,activity).end),incidentSql};
         const rows=activity==='quiz' ? await quizParticipantIncidents(sql,params) : await giveawayParticipantIncidents(sql,params);
-        const pages=reviewPages(day,rows,time,activity==='quiz'?'每日答題':'Giveaway');
+        const pages=reviewPages(day,rows,Math.min(time,eventTimes(day,activity).end),activity==='quiz'?'每日答題':'Giveaway');
         await interaction.editReply({content:pages[0],allowedMentions:{parse:[]}});
         for (const content of pages.slice(1)) await interaction.followUp({content,flags:EPHEMERAL,allowedMentions:{parse:[]}});
       } catch (error) { logger.error('DAILY_REVIEW_FAILED',error); return interaction.editReply('無法取得參賽者或刷頻紀錄，請檢查資料庫。'); }

@@ -20,7 +20,7 @@ const sql=async(parts,...values)=>{
   if(q.startsWith('UPDATE daily_events SET result=')) {event.result=JSON.parse(values[0]);return [{result:event.result}];}
   if(q.startsWith('UPDATE daily_events SET result_message_id=')) {event.result_message_id=values[0];return [];}
   if(q.includes("kind='quiz' AND result IS NULL AND message_id IS NOT NULL")) return [];
-  if(q.includes("kind = 'quiz' AND (result_message_id")) return event.mod_result_message_id?[]:[event];
+  if(q.includes("kind = 'quiz' AND (result_message_id")) return event.result_message_id?[]:[event];
   if(q.includes('FROM discord_repeat_incidents')) return [];
   if(q.startsWith('UPDATE daily_events SET mod_notice=')) { event.mod_notice=JSON.parse(values[0]); return [{mod_notice:event.mod_notice}]; }
   if(q.startsWith('SELECT message_id FROM daily_mod_notice_pages')) return page?[{message_id:page}]:[];
@@ -43,6 +43,6 @@ await daily.tick();
 assert.equal(sent.length,1);
 time=Date.parse('2026-11-21T02:00:00Z'); // Saturday 10:00 Taipei
 await daily.tick();
-assert.equal(sent.length,2); assert.match(sent[1].content,/2026-11-20 每日答題發獎清單/);
+assert.equal(sent.length,1,'no automatic MOD roster or reward list');
 assert.equal(failures.length,0);
 console.log('Saturday quiz close and report schedule tests passed');

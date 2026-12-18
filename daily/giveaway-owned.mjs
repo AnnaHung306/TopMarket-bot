@@ -54,32 +54,6 @@ export function createOwnedGiveaway({sql,incidentSql=sql,guildId,channelId,modCh
       await msg.edit({components:button(day,true)});
       await sql`UPDATE daily_owned_giveaways SET button_disabled=true WHERE day=${day} AND button_disabled=false`;
     }
-    if(now()>=endTime(day)+3600000) await report(day,event,modChannel);
-  }
-  async function report(day,event,channel) {
-    if(event.mod_message_id) return;
-    const rows=await sql`SELECT user_id,entered_at,cancelled_by FROM daily_owned_giveaway_entries WHERE day=${day} ORDER BY user_id`;
-    const {start,end}=eventTimes(day,'giveaway');
-    const userIds=rows.map(row=>row.user_id);
-    const incidents=await incidentSql`SELECT user_id,count(*)::int AS warnings,count(*) FILTER (WHERE review_status='pending')::int AS pending FROM discord_repeat_incidents WHERE guild_id=${guildId} AND user_id=ANY(${userIds}::text[]) AND detected_at>=${new Date(start).toISOString()}::timestamptz AND detected_at<${new Date(end).toISOString()}::timestamptz GROUP BY user_id`;
-    const incidentByUser=new Map(incidents.map(row=>[row.user_id,row]));
-    const winners=event.result.winners.map(id=>`<@${id}>（${id}）：2U`).join('\n')||'無';
-    const pages=[`<@&${moderatorRoleId}> 🏆 **${day} Giveaway 結算**\n${winners}\n請核對中獎者 Discord 與綁定錢包，再由 MOD 發放。\n\n**報名與資格紀錄：**`];
-    for(const row of rows){
-      const incident=incidentByUser.get(row.user_id);
-      const line=`<@${row.user_id}>（${row.user_id}）：${row.cancelled_by?'MOD 已取消':row.entered_at?'已報名':'未報名'}；刷頻提示 ${incident?.warnings ?? 0} 次（${incident?.pending ?? 0} 次待審）`;
-      if(pages.at(-1).length+line.length+1>1800) pages.push(`**${day} Giveaway 名單（續）**`);
-      pages[pages.length-1]+=`\n${line}`;
-    }
-    if(!rows.length) pages[0]+='\n無報名紀錄。';
-    for(let i=0;i<pages.length;i++) {
-      const [saved]=await sql`SELECT message_id FROM daily_owned_giveaway_report_pages WHERE day=${day} AND page=${i}`;
-      if(saved) continue;
-      const msg=await send(channel,{content:pages[i],allowedMentions:{roles:i===0?[moderatorRoleId]:[],users:[]}},`owned-report:${i}:${day}`);
-      await sql`INSERT INTO daily_owned_giveaway_report_pages(day,page,message_id) VALUES (${day},${i},${msg.id}) ON CONFLICT DO NOTHING`;
-    }
-    const [first]=await sql`SELECT message_id FROM daily_owned_giveaway_report_pages WHERE day=${day} AND page=0`;
-    if(first) await sql`UPDATE daily_owned_giveaways SET mod_message_id=${first.message_id} WHERE day=${day} AND mod_message_id IS NULL`;
   }
   const endTime=day=>eventTimes(day,'giveaway').end;
   const alerts=new Map();
@@ -94,7 +68,7 @@ export function createOwnedGiveaway({sql,incidentSql=sql,guildId,channelId,modCh
   }
   async function tick({channel,modChannel}) {
     const time=now();
-    const unfinished=await sql`SELECT day FROM daily_owned_giveaways WHERE day>=${enabledFrom} AND (state<>'drawn' OR result_message_id IS NULL OR mod_message_id IS NULL) ORDER BY day`;
+    const unfinished=await sql`SELECT day FROM daily_owned_giveaways WHERE day>=${enabledFrom} AND (state<>'drawn' OR result_message_id IS NULL OR button_disabled=false) ORDER BY day`;
     for(const {day} of unfinished) if(time>=endTime(day)) {
       try {await close(day,channel,modChannel);}
       catch(error) {await notifyFailure(modChannel,day,'close',error);}
