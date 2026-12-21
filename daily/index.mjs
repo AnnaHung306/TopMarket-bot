@@ -111,9 +111,25 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
     await sql`CREATE TABLE IF NOT EXISTS daily_entries (day text NOT NULL, kind text NOT NULL, user_id text NOT NULL, answer text, created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(day, kind, user_id), FOREIGN KEY(day,kind) REFERENCES daily_events(day,kind))`;
     await sql`CREATE TABLE IF NOT EXISTS daily_quiz_bank (id text PRIMARY KEY, question text NOT NULL, options jsonb NOT NULL, correct text NOT NULL, assigned_day text UNIQUE)`;
     if (snapshotsEnabled) await initializeSnapshots(sql);
-    const bank = JSON.parse(await readFile(new URL('./pokemon-question-bank.json', import.meta.url), 'utf8'));
-    if (!Array.isArray(bank) || !bank.length || bank.some(q => !q.id || !q.question || !Array.isArray(q.options) || q.options.length !== 4 || !['A','B','C','D'].includes(q.correct))) throw Error('DAILY_QUESTION_BANK_INVALID');
+    const bankFiles = ['pokemon-question-bank.json', 'anime-question-bank.json'];
+    const banks = await Promise.all(bankFiles.map(async file =>
+      JSON.parse(await readFile(new URL(file, import.meta.url), 'utf8'))
+    ));
+    if (banks.some(bank => !Array.isArray(bank) || !bank.length)) throw Error('DAILY_QUESTION_BANK_INVALID');
+    const bank = banks.flat();
+    if (bank.some(q => !q.id || !q.question || !Array.isArray(q.options) || q.options.length !== 4 || !['A','B','C','D'].includes(q.correct)) ||
+        new Set(bank.map(q => q.id)).size !== bank.length) throw Error('DAILY_QUESTION_BANK_INVALID');
     await sql`INSERT INTO daily_quiz_bank(id,question,options,correct) SELECT id,question,options,correct FROM jsonb_to_recordset(${JSON.stringify(bank)}::jsonb) AS item(id text,question text,options jsonb,correct text) ON CONFLICT(id) DO NOTHING`;
+    const [remaining] = await sql`
+      SELECT count(*) FILTER (WHERE b.id LIKE 'pokemon-%')::integer AS pokemon,
+             count(*) FILTER (WHERE b.id LIKE 'digimon-%')::integer AS digimon,
+             count(*) FILTER (WHERE b.id LIKE 'dragon-ball-%')::integer AS dragon_ball,
+             count(*) FILTER (WHERE b.id LIKE 'one-piece-%')::integer AS one_piece
+      FROM daily_quiz_bank b
+      WHERE b.assigned_day IS NULL
+        AND NOT EXISTS (SELECT 1 FROM daily_events e WHERE e.kind='quiz' AND e.question=b.question)
+    `;
+    logger.info('DAILY_QUIZ_BANK_REMAINING', remaining);
   }
   async function guildAndChannel() {
     const guild = await client.guilds.fetch(guildId);
