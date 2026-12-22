@@ -5,12 +5,14 @@ import { createRepeatWarningHandler } from './discord-repeat-warning.mjs';
 import { createRepeatIncidentStore } from './discord-repeat-incidents.mjs';
 import { latestScheduledWindow } from './discord-repeat-windows.mjs';
 import { createScamTestHandler, createScamUpdateHandler } from './discord-scam-test.mjs';
+import { createScamTemplateStore } from './discord-scam-templates.mjs';
 import { acquireTrialLock } from './discord-trial-lock.mjs';
 import { startDailySummary } from './discord-daily-summary.mjs';
 import { createSummaryLifecycle } from './discord-summary-lifecycle.mjs';
 import { createSummaryCommand } from './discord-summary-command.mjs';
 import { createChannelScope, createScamChannelScope, SCAM_CHANNELS } from './discord-channel-scope.mjs';
 import { startTimedActivityReport } from './discord-timed-activity.mjs';
+import { postgresSql } from './worker/history/store.js';
 import pg from 'pg';
 
 if (!process.env.DISCORD_TOKEN?.trim()) throw new Error('DISCORD_TOKEN is required');
@@ -28,6 +30,7 @@ const intents = [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, Gate
 const client = new Client({ intents, partials: [Partials.Message] });
 const incidentPool = new pg.Pool({ connectionString: process.env.TRIAL_DATABASE_URL });
 const incidentStore = createRepeatIncidentStore(incidentPool);
+const templateStore = scamTestEnabled ? createScamTemplateStore(postgresSql(incidentPool)) : null;
 let shuttingDown = false;
 let timedActivity = null;
 const summary = createSummaryLifecycle({
@@ -39,6 +42,7 @@ const summary = createSummaryLifecycle({
 client.once('clientReady', () => {
   console.log(`Private channel trial ready; scam detection ${scamTestEnabled ? 'enabled' : 'disabled'}`);
   console.log(`Community monitoring ${communityEnabled ? 'enabled' : 'disabled'}`);
+  if (templateStore) void templateStore.initialize().catch(error=>console.error('SCAM_TEMPLATE_INIT_FAILED',error.code || error.name));
   if (process.env.DISCORD_48H_ACTIVITY_ENABLED === 'true') {
     timedActivity = startTimedActivityReport({ client, db: incidentPool, canAct: async () => !shuttingDown && await lock.canAct() });
   } else console.log('TIMED_ACTIVITY_DISABLED');
@@ -66,8 +70,8 @@ client.on('messageCreate', createRepeatWarningHandler({ canAct: lock.canAct, inS
 } }));
 if (scamTestEnabled) {
   const verifiedLinkMode = process.env.DISCORD_VERIFIED_LINK_MODE || 'off';
-  client.on('messageCreate', createScamTestHandler({ canAct: lock.canAct, inScope: scamInScope, verifiedLinkMode }));
-  client.on('messageUpdate', createScamUpdateHandler({ canAct: lock.canAct, inScope: scamInScope, verifiedLinkMode }));
+  client.on('messageCreate', createScamTestHandler({ canAct: lock.canAct, inScope: scamInScope, verifiedLinkMode, templateStore }));
+  client.on('messageUpdate', createScamUpdateHandler({ canAct: lock.canAct, inScope: scamInScope, verifiedLinkMode, templateStore }));
 }
 const heartbeat = setInterval(async () => {
   if (shuttingDown || await lock.canAct()) return;
