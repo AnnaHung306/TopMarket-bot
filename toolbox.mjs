@@ -2,6 +2,7 @@ import { ChannelType, MessageFlags, SlashCommandBuilder } from 'discord.js';
 import { dateKey, eventTimes, isActivityDay } from './daily/time.mjs';
 import { scanSnapshotChannel } from './daily/message-snapshot.mjs';
 import { mayManageActivity } from './daily/moderator-access.mjs';
+import { giveawayMessageStart } from './daily/giveaway-count-window.mjs';
 
 const DAY = 86400000;
 const id = /^\d{17,20}$/;
@@ -61,8 +62,21 @@ export function createToolboxHandler({ sql, env = process.env, now = Date.now, l
         if (!window) return interaction.editReply('目前沒有進行中的每日活動，因此沒有本場發言計數。活動於週一至週五台灣時間 10:00 開始，次日 09:00 結束。');
         const categoryId = env.DAILY_GROUP_CATEGORY_ID?.trim();
         if (env.DAILY_ENABLED !== 'true' || !id.test(categoryId || '') || interaction.guildId !== env.DAILY_GUILD_ID?.trim()) throw Error('DAILY_CONFIGURATION_MISSING');
-        const count = await countMessages({ guild: interaction.guild, categoryId, userId: interaction.user.id, start: window.start, end: at });
-        return interaction.editReply(`本場符合規則的發言：**${count} 則**\n計數區間：${stamp(window.start)} 至 ${stamp(at)}（含）\n資料截止：${stamp(at)}\n僅計 Group Chat 文字頻道的訊息；討論串、機器人及已刪除訊息不計。`);
+        const userId = interaction.user.id;
+        const day = dateKey(window.start);
+        const args = { guild:interaction.guild, categoryId, userId, start:window.start, end:at };
+        const count = await countMessages(args);
+        let giveaway = '';
+        if (env.DAILY_OWNED_GIVEAWAY_START_DAY && day >= env.DAILY_OWNED_GIVEAWAY_START_DAY &&
+            env.DAILY_GIVEAWAY_ENABLED === 'true' && env.DAILY_GIVEAWAY_PERSIST_SAFE_START_DAY) {
+          const [entry] = await sql`SELECT warned_at FROM daily_owned_giveaway_entries WHERE day=${day} AND user_id=${userId} AND warned_at IS NOT NULL`;
+          if (entry) {
+            const start = giveawayMessageStart(window.start, entry.warned_at);
+            const eligibleCount = start <= at ? await countMessages({...args,start}) : 0;
+            giveaway = `\nGiveaway 警告後有效發言：**${eligibleCount} / 20 則**`;
+          }
+        }
+        return interaction.editReply(`本場符合規則的發言：**${count} 則**${giveaway}\n計數區間：${stamp(window.start)} 至 ${stamp(at)}（含）\n資料截止：${stamp(at)}\n僅計 Group Chat 文字頻道的訊息；討論串、機器人及已刪除訊息不計。`);
       }
       if (!id.test(interaction.guildId) || !id.test(interaction.user.id) || !id.test(interaction.id)) throw Error('TOOLBOX_ID_INVALID');
       await initializeToolbox(sql);

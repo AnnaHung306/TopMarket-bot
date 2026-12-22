@@ -1,9 +1,9 @@
-import {ChannelType, PermissionFlagsBits} from 'discord.js';
+import {ChannelType, PermissionFlagsBits, SnowflakeUtil} from 'discord.js';
 import {scanSnapshotChannel} from './message-snapshot.mjs';
 import {dateKey,eventTimes,isActivityDay,reportTime} from './time.mjs';
 import {fetchConfirmedBoatResult} from './giveaway-boat-result.mjs';
 import {randomUUID} from 'node:crypto';
-import {giveawayCountWindow} from './giveaway-count-window.mjs';
+import {giveawayCountWindow,giveawayMessageStart} from './giveaway-count-window.mjs';
 import {resetFixedGiveawayRole} from './giveaway-fixed-reset.mjs';
 import {grantQualifiedAddOnly} from './giveaway-add-only.mjs';
 import {withGiveawayResetLock} from './giveaway-reset-lock.mjs';
@@ -13,7 +13,7 @@ const idPattern=/^\d{17,20}$/;
 
 // Full-history metadata scan: no content, bot messages, webhooks or threads.
 // A scan that cannot complete or access every relevant channel fails closed.
-export async function qualifyingMembers({guild,categoryId,start,end,threshold=20,onlyChannelId=null}) {
+export async function qualifyingMembers({guild,categoryId,start,end,threshold=20,onlyChannelId=null,startByUser}) {
   const all=await guild.channels.fetch();
   const channels=[...all.values()].filter(c=>c?.parentId===categoryId && c.type===ChannelType.GuildText && (!onlyChannelId || c.id===onlyChannelId));
   if(!channels.length) throw Error('DAILY_GROUP_CHANNELS_MISSING');
@@ -21,14 +21,18 @@ export async function qualifyingMembers({guild,categoryId,start,end,threshold=20
   const counts=new Map();
   for(const channel of channels) {
     const scan=await scanSnapshotChannel(channel,{member:guild.members.me,start,end});
-    for(const entry of scan.entries) counts.set(entry.user_id,(counts.get(entry.user_id)||0)+1);
+    for(const entry of scan.entries) {
+      const userStart = startByUser?.get(entry.user_id);
+      if (userStart !== undefined && SnowflakeUtil.timestampFrom(entry.message_id) < userStart) continue;
+      counts.set(entry.user_id,(counts.get(entry.user_id)||0)+1);
+    }
   }
   return [...counts].filter(([,count])=>count>=threshold).map(([userId])=>userId);
 }
 
 // Disabled unless explicitly configured. Rollover only touches recorded grants
 // after each registered old draw is confirmed; no member enumeration intent.
-export function createMemberGiveawayQualification({guildId,roleId,boatId,channelId,categoryId,client,sql,now=Date.now,onlyChannelId=null,unverifiedRoleId=null,collect=qualifyingMembers,fixedResetFrom=process.env.DAILY_GIVEAWAY_PERSIST_SAFE_START_DAY,ownedFrom=null,transitionConfirmed=null,databaseUrl=process.env.DATABASE_URL,ownedResetLock=options=>withGiveawayResetLock({...options,connectionString:databaseUrl})}) {
+export function createMemberGiveawayQualification({guildId,roleId,boatId,channelId,categoryId,client,sql,now=Date.now,logger=console,onlyChannelId=null,unverifiedRoleId=null,collect=qualifyingMembers,fixedResetFrom=process.env.DAILY_GIVEAWAY_PERSIST_SAFE_START_DAY,ownedFrom=null,transitionConfirmed=null,databaseUrl=process.env.DATABASE_URL,ownedResetLock=options=>withGiveawayResetLock({...options,connectionString:databaseUrl})}) {
   if (![guildId,roleId,channelId,categoryId].every(v=>idPattern.test(v||'')) || (boatId && !idPattern.test(boatId)) || (!boatId && !ownedFrom) || (unverifiedRoleId && !idPattern.test(unverifiedRoleId))) throw Error('DAILY_GIVEAWAY_CONFIGURATION_INVALID');
   if(fixedResetFrom && onlyChannelId) throw Error('DAILY_GIVEAWAY_FIXED_RESET_PRIVATE_TEST_REQUIRES_ISOLATION');
   let running=false;
@@ -71,8 +75,27 @@ export function createMemberGiveawayQualification({guildId,roleId,boatId,channel
             if(member && !member.roles?.cache) throw Error('DAILY_GIVEAWAY_MEMBER_ROLES_UNAVAILABLE');
             if(member?.roles.cache.has(roleId) && (cancelled || (unverifiedRoleId && member.roles.cache.has(unverifiedRoleId)))) await member.roles.remove(roleId,cancelled ? 'Moderator cancelled giveaway eligibility' : 'Member is not verified');
           }
-          const isCancelled=ownedFrom && window.day>=ownedFrom ? async({day,userId})=>Boolean((await sql`SELECT 1 FROM daily_owned_giveaway_entries WHERE day=${day} AND user_id=${userId} AND cancelled_by IS NOT NULL`)[0]) : null;
-          return await grantQualifiedAddOnly({guild,sql,roleId,categoryId,unverifiedRoleId,onlyChannelId,now,collect,isCancelled});
+          if(!ownedFrom || window.day<ownedFrom) return await grantQualifiedAddOnly({guild,sql,roleId,categoryId,unverifiedRoleId,onlyChannelId,now,collect});
+          const isCancelled=async({day,userId})=>Boolean((await sql`SELECT 1 FROM daily_owned_giveaway_entries WHERE day=${day} AND user_id=${userId} AND cancelled_by IS NOT NULL`)[0]);
+          const warned=await sql`SELECT user_id,warned_at FROM daily_owned_giveaway_entries WHERE day=${window.day} AND warned_at IS NOT NULL`;
+          const startByUser=new Map(warned.map(row=>[row.user_id,giveawayMessageStart(window.start,row.warned_at)]));
+          const collectForRound=async options=>{
+            const qualified=await collect({...options,startByUser});
+            const qualifiedIds=new Set(qualified);
+            // Retry a failed warning role removal without blocking other members' grants.
+            for(const userId of startByUser.keys()) {
+              if(qualifiedIds.has(userId)) continue;
+              try {
+                const member=await guild.members.fetch({user:userId,force:true});
+                if(!member.roles?.cache) throw Error('DAILY_GIVEAWAY_MEMBER_ROLES_UNAVAILABLE');
+                if(member.roles.cache.has(roleId)) await member.roles.remove(roleId,'MOD reset Giveaway message eligibility');
+              } catch(error) {
+                if(error.code!==10007) logger.error('DAILY_WARN_ROLE_RECONCILE_FAILED',error);
+              }
+            }
+            return qualified;
+          };
+          return await grantQualifiedAddOnly({guild,sql,roleId,categoryId,unverifiedRoleId,onlyChannelId,now,collect:startByUser.size ? collectForRound : collect,isCancelled});
         }
       }
       const day=[dateKey(time-DAY),dateKey(time)].find(d=>isActivityDay(d)&&time>=eventTimes(d,'giveaway').start&&time<eventTimes(d,'giveaway').end);

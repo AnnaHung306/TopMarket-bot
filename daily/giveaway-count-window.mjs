@@ -1,5 +1,13 @@
 import {dateKey,eventTimes,midnight} from './time.mjs';
 
+export function giveawayMessageStart(start, warnedAt) {
+  if (warnedAt == null) return start;
+  const timestamp = new Date(warnedAt).getTime();
+  if (!Number.isFinite(timestamp)) throw Error('DAILY_GIVEAWAY_WARNING_TIME_INVALID');
+  // Discord timestamps are millisecond-precision. Exclude the warning's own millisecond.
+  return Math.max(start, timestamp + 1);
+}
+
 // Count windows exist independently of whether a giveaway was ever posted or
 // drawn. The hour after 09:00 is intentionally outside both windows.
 export function giveawayCountWindow(now) {

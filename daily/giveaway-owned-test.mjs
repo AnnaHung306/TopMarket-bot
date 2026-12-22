@@ -3,25 +3,29 @@ import {createOwnedGiveaway} from './giveaway-owned.mjs';
 import {eventTimes} from './time.mjs';
 
 const day='2026-12-14',ids=['10000000000000001','10000000000000002','10000000000000003','10000000000000004','10000000000000005'];
-let time=eventTimes(day,'giveaway').start+60000, event=null, eligible=true,roleVerified=true, saves=0,cancelled=false;
+let time=eventTimes(day,'giveaway').start+60000, event=null, eligible=true,roleVerified=true, saves=0,cancelled=false, warning, countStart;
 const registered=new Set(), messages=[];
 const sql=async (strings,...v)=>{
   const q=strings.join('?').replace(/\s+/g,' ').trim();
   if(q.startsWith('INSERT INTO daily_owned_giveaways')) {event ||= {day:v[0],seed:v[1],commitment:v[2],message_id:null,state:'open'};return [];}
   if(q.startsWith('SELECT * FROM daily_owned_giveaways')) return event?[event]:[];
   if(q.startsWith('SELECT message_id,state FROM daily_owned_giveaways')) return event?[event]:[];
-  if(q.startsWith('SELECT entered_at,cancelled_by FROM daily_owned_giveaway_entries')) return registered.has(v[1])?[{entered_at:'2026-12-14T02:01:00Z',cancelled_by:cancelled?ids[0]:null}]:[];
+  if(q.startsWith('SELECT entered_at,cancelled_by,warned_at,warning_id FROM daily_owned_giveaway_entries')) {
+    return registered.has(v[1]) || warning ? [{entered_at:registered.has(v[1])?'2026-12-14T02:01:00Z':null,cancelled_by:cancelled?ids[0]:null,...warning}] : [];
+  }
   if(q.startsWith('UPDATE daily_owned_giveaways SET announcement_id')) {event.announcement_id=v[0];return [];}
   if(q.startsWith('UPDATE daily_owned_giveaways SET message_id')) {event.message_id=v[0];return [];}
   if(q.startsWith('SELECT day FROM daily_owned_giveaways')) return event?[{day:event.day}]:[];
   if(q.startsWith('WITH locked AS') && q.includes('INSERT INTO daily_owned_giveaway_entries')) {
-    const user=v[1],had=registered.has(user);registered.add(user);saves+=had?0:1;return [{entered:!had,open:true}];
+    const user=v[1],had=registered.has(user);
+    if (warning && v[4]!==warning.warning_id) return [{entered:false,open:true}];
+    registered.add(user);saves+=had?0:1;return [{entered:!had,open:true}];
   }
   throw Error(`unexpected query ${q}`);
 };
 const send=async(_channel,payload)=>{messages.push(payload);return {id:payload.embeds?ids[4]:'10000000000000020'};};
 const guild={members:{fetch:async()=>({user:{bot:false},roles:{cache:{has:()=>!roleVerified}}})}};
-const service=createOwnedGiveaway({sql,guildId:ids[0],channelId:ids[1],modChannelId:ids[2],moderatorRoleId:ids[3],unverifiedRoleId:'unverified',enabledFrom:day,eligible:async()=>eligible,preflight:async()=>{},send,now:()=>time});
+const service=createOwnedGiveaway({sql,guildId:ids[0],channelId:ids[1],modChannelId:ids[2],moderatorRoleId:ids[3],unverifiedRoleId:'unverified',enabledFrom:day,eligible:async(_guild,_user,_target,_now,start)=>{countStart=start;return eligible;},preflight:async()=>{},send,now:()=>time});
 await service.tick({channel:{},modChannel:{}});
 assert.equal(messages.length,2); assert.equal(event.message_id,ids[4]);
 assert.match(messages[0].content,/2026 年 12 月 14 日 10:00 開始/);
@@ -38,6 +42,19 @@ roleVerified=true;i=makeInteraction();await service.handle(i);assert.match(i.res
 i=makeInteraction();await service.handle(i);assert.match(i.response,/已成功報名/);assert.equal(saves,1);
 cancelled=true;i=makeInteraction();await service.handle(i);assert.match(i.response,/資格已被取消/);assert.equal(saves,1);
 time=eventTimes(day,'giveaway').end;i=makeInteraction();await service.handle(i);assert.match(i.response,/截止/);assert.equal(saves,1);
+time=eventTimes(day,'giveaway').start+120000;
+cancelled=false;
+registered.clear();
+warning={warning_id:'10000000000000024',warned_at:new Date(time-1000)};
+eligible=false;
+i=makeInteraction();await service.handle(i);
+assert.match(i.response,/警告後重新累積/);
+assert.equal(countStart,time-999,'a warning excludes messages up to its own millisecond');
+assert.equal(saves,1);
+eligible=true;
+i=makeInteraction();await service.handle(i);
+assert.match(i.response,/報名成功/);
+assert.equal(saves,2);
 time=eventTimes(day,'giveaway').start+60000;event=null;
 const retries=[];let failPost=true;
 const retryService=createOwnedGiveaway({sql,guildId:ids[0],channelId:ids[1],modChannelId:ids[2],moderatorRoleId:ids[3],enabledFrom:day,eligible:async()=>true,preflight:async()=>{},now:()=>time,logger:{error:()=>{}},send:async(_channel,payload)=>{

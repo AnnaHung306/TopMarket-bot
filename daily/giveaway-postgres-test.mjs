@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import {postgresSql} from '../worker/history/store.js';
-import {initializeGiveawayStore,prepareGiveaway,enterGiveaway,cancelOwnedGiveaway,freezeAndDrawGiveaway,pruneOwnedGiveaways} from './giveaway-store.mjs';
+import {initializeGiveawayStore,prepareGiveaway,enterGiveaway,cancelOwnedGiveaway,warnOwnedGiveaway,freezeAndDrawGiveaway,pruneOwnedGiveaways} from './giveaway-store.mjs';
 import {resetFixedGiveawayRole} from './giveaway-fixed-reset.mjs';
 import {eventTimes} from './time.mjs';
 import {submitQuizAnswer} from './quiz-store.mjs';
@@ -25,6 +25,35 @@ try {
   const day='2030-01-07',messageId='123456789012345678',moderatorId='223456789012345678';
   await prepareGiveaway(sql,day);
   await sql`UPDATE daily_owned_giveaways SET message_id=${messageId} WHERE day=${day}`;
+  const warningDay='2030-01-18', warnedUser='423456789012345678', otherUser='423456789012345679';
+  await prepareGiveaway(sql,warningDay);
+  const admission={day:warningDay,userId:warnedUser,messageId};
+  const warning={day:warningDay,userId:warnedUser,moderatorId,warningId:'523456789012345678'};
+  assert.deepEqual(await warnOwnedGiveaway(sql,warning),{active:false,warned:false});
+  await sql`UPDATE daily_owned_giveaways SET message_id=${messageId} WHERE day=${warningDay}`;
+  assert.equal((await enterGiveaway(sql,admission)).entered,true);
+  assert.equal((await enterGiveaway(sql,{...admission,userId:otherUser})).entered,true);
+  assert.deepEqual(await warnOwnedGiveaway(sql,warning),{active:true,warned:true});
+  const [cleared]=await sql`SELECT entered_at,cancelled_by,warned_at,warned_by FROM daily_owned_giveaway_entries WHERE day=${warningDay} AND user_id=${warnedUser}`;
+  assert.equal(cleared.entered_at,null);
+  assert.equal(cleared.cancelled_by,null);
+  assert.equal(cleared.warned_by,moderatorId);
+  assert.ok(cleared.warned_at);
+  assert.equal((await enterGiveaway(sql,admission)).entered,false,'eligibility checked before the warning cannot be reused');
+  assert.equal((await enterGiveaway(sql,{...admission,warningId:warning.warningId})).entered,true);
+  assert.deepEqual(await warnOwnedGiveaway(sql,warning),{active:true,warned:false},'replayed warnings do not remove a new entry');
+  const newer={...warning,warningId:'523456789012345679'};
+  await Promise.all([enterGiveaway(sql,{...admission,warningId:warning.warningId}),warnOwnedGiveaway(sql,newer)]);
+  assert.equal((await enterGiveaway(sql,{...admission,warningId:warning.warningId})).entered,false);
+  assert.equal((await enterGiveaway(sql,{...admission,warningId:newer.warningId})).entered,true);
+  await cancelOwnedGiveaway(sql,{day:warningDay,userId:warnedUser,moderatorId});
+  assert.deepEqual(await warnOwnedGiveaway(sql,{...warning,warningId:'523456789012345680'}),{active:true,warned:false});
+  assert.equal((await enterGiveaway(sql,{...admission,warningId:newer.warningId})).entered,false,'warning never reverses hard cancellation');
+  const [unrelated]=await sql`SELECT entered_at,warning_id FROM daily_owned_giveaway_entries WHERE day=${warningDay} AND user_id=${otherUser}`;
+  assert.ok(unrelated.entered_at);
+  assert.equal(unrelated.warning_id,null);
+  await sql`UPDATE daily_owned_giveaways SET state='frozen' WHERE day=${warningDay}`;
+  assert.deepEqual(await warnOwnedGiveaway(sql,{...newer,userId:otherUser}),{active:false,warned:false});
   for(let i=0;i<24;i++) {
     const userId=String(323456789012345678n+BigInt(i));
     await Promise.all([
