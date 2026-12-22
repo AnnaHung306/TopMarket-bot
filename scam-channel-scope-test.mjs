@@ -10,7 +10,7 @@ const now = () => Date.parse('2026-12-07T20:00:00+08:00');
 const options = { communityEnabled: true, now };
 const inScope = createScamChannelScope(options);
 const chatScope = createChannelScope(options);
-const base = { guildId, channelId: giveaway, id: 'offline-message', author: { id: 'offline-user', username: 'offline-user', bot: false }, content: 'https://discord.gg/complaint' };
+const base = { guildId, channelId: giveaway, id: 'offline-message', author: { id: 'offline-user', username: 'offline-user', bot: false }, member:{roles:{cache:new Map()},permissions:{has:()=>false}}, content: 'https://discord.gg/complaint' };
 
 assert.equal(createScamChannelScope()({ ...base }), false);
 assert.equal(createScamChannelScope({ ...options, communityEnabled: false })(base), false);

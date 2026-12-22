@@ -19,6 +19,7 @@ import { singleFlight } from './single-flight.mjs';
 import { createOwnedGiveaway,ownedListCommand } from './giveaway-owned.mjs';
 import { cancelOwnedGiveaway, warnOwnedGiveaway } from './giveaway-store.mjs';
 import { submitQuizAnswer } from './quiz-store.mjs';
+import { createScamTemplateCommand, scamTemplateCommand } from '../discord-scam-template-command.mjs';
 export { eventTimes } from './time.mjs';
 
 const EPHEMERAL = MessageFlags.Ephemeral;
@@ -58,6 +59,7 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
   if (new Set(groupChannelIds).size !== groupChannelIds.length) throw Error('DAILY_GROUP_CHANNEL_IDS invalid');
   for (const id of groupChannelIds) ids('DAILY_GROUP_CHANNEL_IDS', id);
   const moderatorRoleId = ids('DAILY_MODERATOR_ROLE_ID', env.DAILY_MODERATOR_ROLE_ID);
+  const handleScamTemplate = createScamTemplateCommand({sql:incidentSql,guildId,modChannelId,moderatorRoleId,logger});
   const botRoleId = ids('DAILY_BOT_ROLE_ID', env.DAILY_BOT_ROLE_ID);
   const ownedStartDay=env.DAILY_OWNED_GIVEAWAY_START_DAY || null;
   const giveawayBoatId=env.DAILY_GIVEAWAY_BOAT_ID ? ids('DAILY_GIVEAWAY_BOAT_ID',env.DAILY_GIVEAWAY_BOAT_ID) : null;
@@ -289,6 +291,7 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
   }
   async function handle(interaction) {
     if (interaction.guildId !== guildId) return;
+    if (interaction.isChatInputCommand() && interaction.commandName === 'scam-template') return handleScamTemplate(interaction);
     if (ownedGiveaway && await ownedGiveaway.handle(interaction)) return;
     if (interaction.isChatInputCommand() && interaction.commandName==='giveaway-list' && ownedGiveaway) {
       if(!mayManageActivity(interaction,{guildId,modChannelId,moderatorRoleId})) return interaction.reply({content:'僅限 MOD 在私人管理頻道查詢。',flags:EPHEMERAL});
@@ -512,7 +515,7 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
     rumblePending=true;
     void rumbleQualification.tick().catch(error=>logger.error('DAILY_RUMBLE_QUALIFICATION_FAILED',error)).finally(()=>{rumblePending=false;});
   }
-  const commands = [command, reviewCommand, cancelCommand];
+  const commands = [command, reviewCommand, cancelCommand, scamTemplateCommand];
   if (giveawayQualification) commands.push(giveawayTrackCommand);
   if (ownedGiveaway) commands.push(ownedListCommand);
   if (ownedGiveaway && fixedResetEnabled) commands.push(warnCommand);

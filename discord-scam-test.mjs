@@ -1,7 +1,9 @@
 // Scope is private by default; community monitoring needs explicit configuration.
+import { MessageFlags } from 'discord.js';
 import { createLinkChecker, splitLinks } from './discord-link-check.mjs';
 import { createChannelScope, moderatorChannel, MOD_CHANNEL } from './discord-channel-scope.mjs';
 import { isRestrictedVerifiedLink, moderatorStatus } from './discord-verified-link-policy.mjs';
+import { knownScamTemplate, scamEvidence, scamEvidenceReply } from './discord-scam-templates.mjs';
 const privateScope = createChannelScope();
 const FRIEND = /(?:加.{0,4}(?:好友|朋友|微信|賴|line)|add\s+(?:me|him|her|my\s+account).{0,12}friend|friend\s+request)/iu;
 const REWARD = /(?:free\s+nitro|nitro.{0,16}(?:giveaway|gift|free)|免費\s*nitro|免费\s*nitro|airdrop|giveaway|whitelist|白名單|白名单|空投|中獎|中奖|獎勵|奖励|領獎|领奖)/iu;
@@ -85,7 +87,24 @@ export function classifyScamTest(message, inScope = privateScope) {
   return null;
 }
 
-export function createScamTestHandler({ checkLinks = createLinkChecker(), now = Date.now, canAct = async () => true, inScope = privateScope, getModChannel = moderatorChannel, targetOnly = false, verifiedLinkMode = 'off' } = {}) {
+async function summarizeScamEvidence(message, reason, templateStore) {
+  const sample = scamEvidence(message.content);
+  const known = knownScamTemplate(message.content,sample);
+  if (known) return {label:`詐騙模板 ${known.id}（${known.reason}）`};
+  if (!sample) return null;
+  if (templateStore) {
+    try {
+      await templateStore.initialize();
+      const entry = await templateStore.record({guildId:message.guildId,reason,sample});
+      return entry.isNew
+        ? {label:`新樣式，已保留為詐騙模板 ${entry.id}`,sample}
+        : {label:`符合詐騙模板 ${entry.id}`};
+    } catch (error) { console.error('SCAM_TEMPLATE_WRITE_FAILED',error.code || error.name); }
+  }
+  return {label:'模板外文案（尚無模板編號）',sample};
+}
+
+export function createScamTestHandler({ checkLinks = createLinkChecker(), now = Date.now, canAct = async () => true, inScope = privateScope, getModChannel = moderatorChannel, targetOnly = false, verifiedLinkMode = 'off', templateStore = null } = {}) {
   let lastUnavailableAlert = 0;
   return async message => {
     if (!inScope(message) || typeof message.content !== 'string' || message.system || !message.author?.id) return;
@@ -95,7 +114,7 @@ export function createScamTestHandler({ checkLinks = createLinkChecker(), now = 
     const blockedInvite = blockedMint || isBlockedInvite(normalizedContent);
     const verifiedLink = !blockedInvite && await isRestrictedVerifiedLink(message, verifiedLinkMode);
     if ((!blockedInvite && !verifiedLink && (targetOnly || !eligibleMessage(message, inScope))) || !await canAct()) return;
-    let result;
+    let result, template;
     if (blockedInvite || verifiedLink) {
       const moderator = await moderatorStatus(message);
       if (moderator !== false) {
@@ -108,6 +127,9 @@ export function createScamTestHandler({ checkLinks = createLinkChecker(), now = 
       }
       try { await message.delete(); result = message.channelId === MOD_CHANNEL ? '已刪除原始測試訊息（此提醒會保留）' : '已刪除原始訊息（此提醒會保留）'; }
       catch (error) { console.error('Blocked invite deletion failed:', error.code ?? error.message); result = '刪除失敗（訊息可能已刪除或權限不足）'; }
+      if (blockedInvite && await canAct()) {
+        template = await summarizeScamEvidence(message,blockedMint ? BLOCKED_MINT_REASON : BLOCKED_REASON,templateStore);
+      }
     }
     let modChannel;
     try { modChannel = await getModChannel(message); }
@@ -142,8 +164,13 @@ export function createScamTestHandler({ checkLinks = createLinkChecker(), now = 
     }
     if (!await canAct()) return;
     try {
+      if (!blockedInvite && !verifiedLink && kind === '詐騙') template = await summarizeScamEvidence(message,reason,templateStore);
+      const notice = `${title}\n使用者帳號：${message.author.username || '無法取得帳號'}${message.channelId === MOD_CHANNEL ? '' : `\n頻道 ID：${message.channelId}`}\n原始訊息 ID：${message.id}\n原因：${reason}\n結果：${result}\n請由 Mod 人工確認；分類可能有誤。`;
+      const evidence = scamEvidenceReply(template ? `${notice}\n${template.label}` : notice,template?.sample);
+      if (!await canAct()) return;
       await modChannel.send({
-        content: `${title}\n使用者帳號：${message.author.username || '無法取得帳號'}${message.channelId === MOD_CHANNEL ? '' : `\n頻道 ID：${message.channelId}`}\n原始訊息 ID：${message.id}\n原因：${reason}\n結果：${result}\n請由 Mod 人工確認；分類可能有誤。`,
+        ...evidence,
+        flags: MessageFlags.SuppressEmbeds,
         allowedMentions: { parse: [] },
       });
     } catch (error) { console.error('Scam test alert failed:', error.message); }
