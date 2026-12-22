@@ -16,3 +16,9 @@ export const cancelCommand = new SlashCommandBuilder()
   .addStringOption(option => option.setName('activity').setDescription('選擇要取消資格的活動').setRequired(true)
     .addChoices({name:'每日答題', value:'quiz'}, {name:'Giveaway', value:'giveaway'}))
   .addUserOption(option => option.setName('user').setDescription('要取消資格的成員').setRequired(true));
+
+export const warnCommand = new SlashCommandBuilder()
+  .setName('warn')
+  .setDescription('移除本場 Giveaway 報名並重算發言，可重新參加（僅 MOD）')
+  .setDefaultMemberPermissions(0)
+  .addUserOption(option => option.setName('user').setDescription('要警告的成員').setRequired(true));

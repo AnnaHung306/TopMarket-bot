@@ -3,6 +3,7 @@ import {eventTimes,isActivityDay,dateKey} from './time.mjs';
 import {initializeGiveawayStore,prepareGiveaway,enterGiveaway,freezeAndDrawGiveaway} from './giveaway-store.mjs';
 import {activityRules} from './activity-rules.mjs';
 import {recoverGiveawayMessage} from './giveaway-message-recovery.mjs';
+import {giveawayMessageStart} from './giveaway-count-window.mjs';
 
 const DAY=86400000;
 const snowflake=/^\d{17,20}$/;
@@ -91,20 +92,30 @@ export function createOwnedGiveaway({sql,incidentSql=sql,guildId,channelId,modCh
       if(time<start||time>=end) {await interaction.editReply('本場活動尚未開始或已截止。');return true;}
       const [event]=await sql`SELECT message_id,state FROM daily_owned_giveaways WHERE day=${day}`;
       if(!event || event.state!=='open' || event.message_id!==interaction.message.id) {await interaction.editReply('無法確認這場活動，請聯絡 MOD。');return true;}
+      const userId = interaction.user.id;
+      const readEntry = async () => (await sql`SELECT entered_at,cancelled_by,warned_at,warning_id FROM daily_owned_giveaway_entries WHERE day=${day} AND user_id=${userId}`)[0];
       await preflight();
       let member=await interaction.guild.members.fetch({user:interaction.user.id,force:true});
       if(!member.roles?.cache) throw Error('GIVEAWAY_MEMBER_ROLES_UNAVAILABLE');
       if(member.user?.bot || (unverifiedRoleId && member.roles.cache.has(unverifiedRoleId))) {await interaction.editReply('目前無法參加，請先完成伺服器驗證。');return true;}
-      if(!await eligible(interaction.guild,interaction.user.id,20,time,start)) {await interaction.editReply('本場 Group Chat 發言尚未達 20 則。');return true;}
+      const entry = await readEntry();
+      if(entry?.cancelled_by) {await interaction.editReply('本場參賽資格已被取消，請聯絡 MOD。');return true;}
+      if(entry?.entered_at) {await interaction.editReply('你已成功報名本場抽獎，不需要再次報名。');return true;}
+      const countFrom = giveawayMessageStart(start, entry?.warned_at);
+      if(time<countFrom || !await eligible(interaction.guild,userId,20,time,countFrom)) {
+        await interaction.editReply(entry?.warned_at ? '警告後重新累積的 Group Chat 發言尚未達 20 則。' : '本場 Group Chat 發言尚未達 20 則。');
+        return true;
+      }
       member=await interaction.guild.members.fetch({user:interaction.user.id,force:true});
       if(!member.roles?.cache || member.user?.bot || (unverifiedRoleId && member.roles.cache.has(unverifiedRoleId))) {await interaction.editReply('目前無法參加，請先完成伺服器驗證。');return true;}
-      const result=await enterGiveaway(sql,{day,userId:interaction.user.id,messageId:interaction.message.id});
+      const result=await enterGiveaway(sql,{day,userId,messageId:interaction.message.id,warningId:entry?.warning_id});
       if(result.entered) {await interaction.editReply('報名成功！每人本場可參加一次。');return true;}
       // A fresh statement reads a concurrent cancellation or prior entry
       // after the write has finished, instead of guessing from a stale view.
-      const [entry]=await sql`SELECT entered_at,cancelled_by FROM daily_owned_giveaway_entries WHERE day=${day} AND user_id=${interaction.user.id}`;
-      if(entry?.cancelled_by) await interaction.editReply('本場參賽資格已被取消，請聯絡 MOD。');
-      else if(entry?.entered_at) await interaction.editReply('你已成功報名本場抽獎，不需要再次報名。');
+      const current = await readEntry();
+      if(current?.cancelled_by) await interaction.editReply('本場參賽資格已被取消，請聯絡 MOD。');
+      else if(current?.entered_at) await interaction.editReply('你已成功報名本場抽獎，不需要再次報名。');
+      else if(current?.warning_id && current.warning_id!==entry?.warning_id) await interaction.editReply('本場發言次數已由 MOD 重置，請重新累積 20 則後再報名。');
       else await interaction.editReply('目前未能完成報名，活動可能已截止；請聯絡 MOD 確認。');
     } catch(error) {console.error('OWNED_GIVEAWAY_ENTRY_FAILED',error);await interaction.editReply('目前無法驗證資格，請稍後重試或聯絡 MOD。');}
     return true;

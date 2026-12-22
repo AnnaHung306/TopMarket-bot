@@ -26,6 +26,19 @@ i=interaction('mywallet');await handler(i);assert.match(i.calls[1],new RegExp(sa
 i=interaction('bindwallet','private key');await handler(i);assert.match(i.calls[1],/格式不正確/);
 i=interaction('times');await handler(i);assert.match(i.calls[1],/無法完整取得資料/);
 i=interaction('times');i.guild={...guild,channels:{fetch:async()=>new Collection([['a',{...channel,parentId:uid}]])}};await handler(i);assert.match(i.calls[1],/\*\*1 則\*\*/);assert.match(i.calls[1],/資料截止/);assert.equal(i.calls[0].flags,MessageFlags.Ephemeral);
+const warnedTimes=createToolboxHandler({
+  sql:async(parts,day,userId)=>{
+    assert.match(parts.join('?'),/SELECT warned_at FROM daily_owned_giveaway_entries/);
+    assert.equal(day,'2026-11-23');
+    assert.equal(userId,uid);
+    return [{warned_at:new Date(start+500)}];
+  },
+  env:{...env,DAILY_OWNED_GIVEAWAY_START_DAY:'2026-11-23',DAILY_GIVEAWAY_ENABLED:'true',DAILY_GIVEAWAY_PERSIST_SAFE_START_DAY:'2026-11-23'},
+  now:()=>end,
+});
+await warnedTimes(i);
+assert.match(i.calls.at(-1),/本場符合規則的發言：\*\*1 則\*\*/);
+assert.match(i.calls.at(-1),/Giveaway 警告後有效發言：\*\*0 \/ 20 則\*\*/);
 i=interaction('mywallet');i.channelId='thread';i.channel={isThread:()=>true,parentId:'box'};await handler(i);assert.match(i.calls[1],new RegExp(saved));
 i=interaction('mywallet');i.channelId='elsewhere';await handler(i);assert.equal(i.calls[0].flags,MessageFlags.Ephemeral);assert.match(i.calls[0].content,/bot-toolbox/);
 const modChannel='123456789012345681', modRole='123456789012345682';

@@ -45,13 +45,13 @@ export async function recordCancellation({ interaction, settings, targetId, acti
 
 // The Discord role operation is deliberately separate from the transaction:
 // if Discord is unavailable, the disqualification persists and a retry is safe.
-export async function removeGiveawayRole({ guild, roleId, targetId }) {
+export async function removeGiveawayRole({ guild, roleId, targetId, reason = 'MOD cancelled daily activity eligibility' }) {
   const role = await guild.roles.fetch(roleId);
   const me = await guild.members.fetchMe();
   if (!role || !me.permissions.has('ManageRoles') || role.position >= me.roles.highest.position) throw Error('DAILY_CANCEL_ROLE_NOT_MANAGEABLE');
   const member = await guild.members.fetch(targetId);
   if (!member.manageable) throw Error('DAILY_CANCEL_MEMBER_NOT_MANAGEABLE');
-  if (member.roles.cache.has(roleId)) await member.roles.remove(roleId, 'MOD cancelled daily activity eligibility');
+  if (member.roles.cache.has(roleId)) await member.roles.remove(roleId, reason);
   const updated = await guild.members.fetch({user:targetId,force:true});
   if (updated.roles.cache.has(roleId)) throw Error('DAILY_CANCEL_ROLE_STILL_PRESENT');
 }
