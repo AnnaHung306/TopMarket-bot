@@ -9,7 +9,6 @@ import { createGiveawayQualification } from './giveaway-qualification.mjs';
 import { createMemberGiveawayQualification } from './giveaway-members.mjs';
 import { createRumbleQualification } from './rumble-qualification.mjs';
 import { giveawayTrackCommand, registerGiveaway } from './giveaway-registration.mjs';
-import { drawWinners } from './draw.mjs';
 import { mayManageActivity, cancelCommand, warnCommand } from './moderator-access.mjs';
 import { recordCancellation, removeGiveawayRole } from './moderation-cancellation.mjs';
 import { quizParticipantIncidents, giveawayParticipantIncidents, reviewPages } from './participant-review.mjs';
@@ -18,7 +17,8 @@ import { assertUnverifiedCannotView } from './verified-audience.mjs';
 import { singleFlight } from './single-flight.mjs';
 import { createOwnedGiveaway,ownedListCommand } from './giveaway-owned.mjs';
 import { cancelOwnedGiveaway, warnOwnedGiveaway } from './giveaway-store.mjs';
-import { submitQuizAnswer } from './quiz-store.mjs';
+import { freezeAndDrawQuiz, initializeQuizDrawStore, prepareQuizEvent, submitQuizAnswer } from './quiz-store.mjs';
+import { assertQuizMessageCommitment, assertQuizStoredResult, quizEventCommitment, quizJoinId } from './quiz-draw.mjs';
 import { createScamTemplateCommand, scamTemplateCommand } from '../discord-scam-template-command.mjs';
 export { eventTimes } from './time.mjs';
 
@@ -41,7 +41,9 @@ const command = new SlashCommandBuilder().setName('dailyquiz').setDescription('�
     .addStringOption(o => o.setName('b').setDescription('選項 B').setMaxLength(80).setRequired(true))
     .addStringOption(o => o.setName('c').setDescription('選項 C').setMaxLength(80).setRequired(true))
     .addStringOption(o => o.setName('d').setDescription('選項 D').setMaxLength(80).setRequired(true))
-    .addStringOption(o => o.setName('correct').setDescription('正確答案').setRequired(true).addChoices(...['A','B','C','D'].map(x => ({ name:x, value:x })))));
+    .addStringOption(o => o.setName('correct').setDescription('正確答案').setRequired(true).addChoices(...['A','B','C','D'].map(x => ({ name:x, value:x })))))
+  .addSubcommand(s => s.setName('verify').setDescription('下載已結算答題的抽獎驗證紀錄')
+    .addStringOption(o => o.setName('date').setDescription('活動開始日期 YYYY-MM-DD（台灣時間）').setRequired(true)));
 const reviewCommand = new SlashCommandBuilder().setName('activity-review').setDescription('查看本場參賽者的疑似刷頻統計（僅 MOD）')
   .setDefaultMemberPermissions(0)
   .addStringOption(o => o.setName('activity').setDescription('活動').setRequired(true)
@@ -109,6 +111,7 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
     await sql`ALTER TABLE daily_events ADD COLUMN IF NOT EXISTS mod_notice jsonb`;
     await sql`ALTER TABLE daily_events ADD COLUMN IF NOT EXISTS review_notice jsonb`;
     await sql`ALTER TABLE daily_events ADD COLUMN IF NOT EXISTS settling boolean NOT NULL DEFAULT false`;
+    await initializeQuizDrawStore(sql);
     await sql`CREATE TABLE IF NOT EXISTS daily_review_notice_pages (day text NOT NULL, kind text NOT NULL, page integer NOT NULL, message_id text NOT NULL, PRIMARY KEY(day,kind,page))`;
     await sql`CREATE TABLE IF NOT EXISTS daily_mod_notice_pages (day text NOT NULL, kind text NOT NULL, page integer NOT NULL, message_id text NOT NULL, PRIMARY KEY(day,kind,page))`;
     await sql`CREATE TABLE IF NOT EXISTS daily_settings (key text PRIMARY KEY, value text NOT NULL)`;
@@ -157,8 +160,8 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
     if (snapshotsEnabled) return eligibleWithSnapshot({...args,sql,day:dateKey(start)});
     return hasMessages(args);
   }
-  function joinButton(day, kind, disabled = false) {
-    return [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`daily:${kind}:${day}:join`).setLabel('參加答題').setStyle(ButtonStyle.Primary).setDisabled(disabled))];
+  function joinButton(event, disabled = false) {
+    return [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(quizJoinId(event.day,quizEventCommitment(event))).setLabel('參加答題').setStyle(ButtonStyle.Primary).setDisabled(disabled))];
   }
   function answerButtons(day, userId, messageId) {
     const labels = ['A','B','C','D'];
@@ -187,7 +190,8 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
     return channel.send({ ...payload, nonce: nonceFor(key), enforceNonce: true, allowedMentions: payload.allowedMentions || { parse: [] } });
   }
   async function open(day, kind, channel) {
-    if (kind === 'quiz') {
+    let [event] = await sql`SELECT * FROM daily_events WHERE day=${day} AND kind=${kind}`;
+    if (!event) {
       let [q] = await sql`SELECT * FROM daily_quiz_questions WHERE day=${day}`;
       if (!q) {
         [q] = await sql`SELECT * FROM daily_quiz_bank WHERE assigned_day=${day}`;
@@ -210,33 +214,23 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
         }
         return;
       }
-      await sql`INSERT INTO daily_events(day,kind,question,options,correct) VALUES (${day},${kind},${q.question},${JSON.stringify(q.options)}::jsonb,${q.correct}) ON CONFLICT DO NOTHING`;
+      event = await prepareQuizEvent(sql,{day,question:q.question,options:q.options,correct:q.correct});
     }
-    const [event] = await sql`SELECT * FROM daily_events WHERE day=${day} AND kind=${kind}`;
     if (!event.message_id) {
-      const message = await send(channel, { content: content(event), components: joinButton(day, kind) }, `open:${kind}:${day}`);
+      const message = await send(channel, { content: content(event), components: joinButton(event) }, `open:${kind}:${day}`);
+      assertQuizMessageCommitment(message,event);
       await sql`UPDATE daily_events SET message_id=${message.id} WHERE day=${day} AND kind=${kind} AND message_id IS NULL`;
     }
   }
-  async function close(event, channel, modChannel) {
-    if (!event.result) {
-      // Serialize the cutoff against submissions and cancellations across
-      // processes. Once frozen, a restart resumes from the same answer set.
-      const end=eventTimes(event.day,event.kind).end;
-      const [frozen]=await sql`UPDATE daily_events SET settling=true WHERE day=${event.day} AND kind=${event.kind} AND result IS NULL AND clock_timestamp()>=${new Date(end).toISOString()}::timestamptz RETURNING settling`;
-      if (!frozen) {
-        [event]=await sql`SELECT * FROM daily_events WHERE day=${event.day} AND kind=${event.kind}`;
-        if(!event?.result) throw Error('DAILY_QUIZ_NOT_READY_TO_SETTLE');
-      }
-      if(!event.result) {
-        const entries = await sql`SELECT user_id FROM daily_entries WHERE day=${event.day} AND kind='quiz' AND answer=${event.correct} ORDER BY user_id`;
-        const winners = drawWinners(entries.map(x => x.user_id));
-        const result = { winners, candidates: entries.length };
-        const [stored] = await sql`UPDATE daily_events SET result=${JSON.stringify(result)}::jsonb WHERE day=${event.day} AND kind=${event.kind} AND result IS NULL RETURNING result`;
-        if (stored) event.result = stored.result;
-        else [event] = await sql`SELECT * FROM daily_events WHERE day=${event.day} AND kind=${event.kind}`;
-      }
+  async function close(event, channel) {
+    let original;
+    if (!event.result && quizEventCommitment(event)) {
+      if (!event.message_id) throw Error('QUIZ_DRAW_NOT_PUBLISHED');
+      original = await channel.messages.fetch(event.message_id);
+      if (original.id!==event.message_id || original.author?.id!==client.user.id) throw Error('QUIZ_DRAW_MESSAGE_MISMATCH');
+      assertQuizMessageCommitment(original,event);
     }
+    event=await freezeAndDrawQuiz(sql,event);
     if (!event.result_message_id) {
       const title = '每日答題';
       const winners = event.result.winners.map(id => `<@${id}>`).join('、') || '無';
@@ -245,8 +239,8 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
       await sql`UPDATE daily_events SET result_message_id=${msg.id} WHERE day=${event.day} AND kind=${event.kind} AND result_message_id IS NULL`;
     }
     if (event.message_id) {
-      const message = await channel.messages.fetch(event.message_id);
-      await message.edit({ components: joinButton(event.day, event.kind, true) });
+      const message = original || await channel.messages.fetch(event.message_id);
+      await message.edit({ components: joinButton(event, true) });
     }
   }
 
@@ -270,7 +264,10 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
         catch(error) {logger.error('DAILY_OWNED_GIVEAWAY_TICK_FAILED',error);}
       }
       for (const event of await sql`SELECT * FROM daily_events WHERE kind = 'quiz' AND (result_message_id IS NULL OR result IS NULL)` ) {
-        if (time >= eventTimes(event.day,event.kind).end) await locked(`${event.kind}:${event.day}`, () => close(event, channel, modChannel));
+        if (time >= eventTimes(event.day,event.kind).end) {
+          try { await locked(`${event.kind}:${event.day}`, () => close(event,channel)); }
+          catch(error) { logger.error('DAILY_QUIZ_CLOSE_FAILED',event.day,error); }
+        }
       }
       for (const day of [dateKey(time-DAY),dateKey(time)]) for (const kind of ['quiz']) {
         if (!isActivityDay(day)) continue;
@@ -426,6 +423,22 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
     if (interaction.isChatInputCommand() && interaction.commandName === 'dailyquiz') {
       if (!mayManageActivity(interaction,{guildId,modChannelId,moderatorRoleId})) return interaction.reply({content:'僅限 MOD 在私人管理頻道設定題目。',flags:EPHEMERAL});
       const opts = interaction.options, day = opts.getString('date',true);
+      if(opts.getSubcommand()==='verify') {
+        if(!isActivityDay(day)||now()<eventTimes(day,'quiz').end) return interaction.reply({content:'日期無效或活動尚未截止。',flags:EPHEMERAL});
+        await interaction.deferReply({flags:EPHEMERAL});
+        try {
+          const [event]=await sql`SELECT day,correct,result,draw_config FROM daily_events WHERE day=${day} AND kind='quiz'`;
+          if(!event?.result) return interaction.editReply('查無已結算的每日答題紀錄。');
+          assertQuizStoredResult(event);
+          const proof=event.result.draw;
+          if(!proof) return interaction.editReply('本場使用原有亂數機制，沒有可重算的種子紀錄。');
+          const file=new AttachmentBuilder(Buffer.from(JSON.stringify(proof,null,2),'utf8'),{name:`quiz-${day}-verification.json`});
+          return interaction.editReply({content:`**${day} 每日答題抽獎驗證**\n已提交 ${proof.answers.length} 人、答對 ${proof.candidates.length} 人、中獎 ${proof.winners.length} 人。附件保留種子、承諾值、原始答題與合格抽獎名單，可供重新計算。`,files:[file],allowedMentions:{parse:[]}});
+        } catch(error) {
+          logger.error('DAILY_QUIZ_VERIFY_FAILED',error.code||error.message);
+          return interaction.editReply('無法通過抽獎紀錄驗證，請檢查服務紀錄。');
+        }
+      }
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(midnight(day)) || dateKey(midnight(day)) !== day || !isActivityDay(day) || now() >= eventTimes(day,'quiz').start)
         return interaction.reply({content:'日期無效、為週末，或該日期的出題時間已到。',flags:EPHEMERAL});
       const options = ['a','b','c','d'].map(k => opts.getString(k,true));
@@ -436,12 +449,13 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
     const [,kind,day,action,ownerId,sourceId,answer] = interaction.customId.split(':');
     if (kind !== 'quiz' || interaction.channelId !== channelId) return;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(midnight(day)) || dateKey(midnight(day)) !== day || !['join','answer'].includes(action)) return interaction.reply({content:'此答題按鈕已過期或無效，請使用當前活動貼文。',flags:EPHEMERAL});
+    if (action==='join' && (sourceId!==undefined || (ownerId!==undefined&&!/^[a-f0-9]{64}$/.test(ownerId)))) return interaction.reply({content:'此答題按鈕已過期或無效，請使用當前活動貼文。',flags:EPHEMERAL});
     if (action === 'answer' && (ownerId !== interaction.user.id || !snowflake.test(sourceId || '') || !['A','B','C','D'].includes(answer))) return interaction.reply({content:'這個選項不屬於你的答題畫面。',flags:EPHEMERAL});
     const key = `${interaction.user.id}:${interaction.message.id}`;
     if ((quizClicks.get(key) ?? 0) > now()) return interaction.deferUpdate();
     quizClicks.set(key, Infinity);
     try {
-      return await handleQuizClick(interaction, {kind,day,action,sourceId,answer});
+      return await handleQuizClick(interaction, {kind,day,action,sourceId,answer,joinCommitment:action==='join'?(ownerId??null):null});
     } finally {
       // Keep the guard briefly after the reply to absorb clicks already in transit.
       const expiresAt = now() + QUIZ_CLICK_COOLDOWN;
@@ -451,16 +465,18 @@ export function createDailyModule({ client, sql, incidentSql = sql, env = proces
       }, QUIZ_CLICK_COOLDOWN).unref();
     }
   }
-  async function handleQuizClick(interaction, {kind,day,action,sourceId,answer}) {
+  async function handleQuizClick(interaction, {kind,day,action,sourceId,answer,joinCommitment}) {
     if (action === 'answer') await interaction.deferUpdate();
     else await interaction.deferReply({flags:EPHEMERAL});
     const time = now(), {start,end} = eventTimes(day,kind);
     if (time < start || time >= end) return interaction.editReply({content:'這場活動尚未開始或已截止。',components:[]});
-    const [event] = await sql`SELECT message_id,result,question,options FROM daily_events WHERE day=${day} AND kind=${kind}`;
+    const [event] = await sql`SELECT message_id,result,question,options,draw_config FROM daily_events WHERE day=${day} AND kind=${kind}`;
     if (!event || event.result || event.message_id !== (action === 'join' ? interaction.message.id : sourceId)) return interaction.editReply({content:'活動已結束或無法確認，請聯絡 MOD。',components:[]});
     const [existing] = await sql`SELECT 1 FROM daily_entries WHERE day=${day} AND kind=${kind} AND user_id=${interaction.user.id}`;
     if (existing) return interaction.editReply({content:'你已經回答過，答案不能修改。',components:[]});
     try {
+      const commitment=quizEventCommitment({...event,day});
+      if(action==='join' && joinCommitment!==commitment) return interaction.editReply({content:'無法確認本場活動的抽獎承諾，請聯絡 MOD。',components:[]});
       if (publicEnabled) await guildAndChannel();
       const verified = async () => {
         if (!publicEnabled) return true;
