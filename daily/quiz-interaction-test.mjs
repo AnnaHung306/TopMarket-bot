@@ -36,7 +36,7 @@ for (const rejected of [
   else assert.match(reply.content,/僅限 MOD/);
 }
 let modReply;
-await daily.handle({guildId,channelId:modId,member:{roles:{cache:new Map([[role,true]])}},user:{id:user},commandName:'dailyquiz',isChatInputCommand:()=>true,options:{getString:key=>({date:'2026-11-23',question:'測試題',a:'一',b:'二',c:'三',d:'四',correct:'A'})[key]},reply:async value=>{modReply=value;}});
+await daily.handle({guildId,channelId:modId,member:{roles:{cache:new Map([[role,true]])}},user:{id:user},commandName:'dailyquiz',isChatInputCommand:()=>true,options:{getSubcommand:()=> 'add',getString:key=>({date:'2026-11-23',question:'測試題',a:'一',b:'二',c:'三',d:'四',correct:'A'})[key]},reply:async value=>{modReply=value;}});
 assert.match(modReply.content,/已設定 2026-11-23/);
 function interaction(customId,who=user,messageId=source) {
   const calls=[];
